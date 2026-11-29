@@ -1,0 +1,24 @@
+#pragma once
+
+#include "Fsr.h"
+#include "api/include/ffx_api.h"
+#include "api/include/ffx_api_types.h"
+
+// The parts of the FSR API that differ between Direct3D 12 and Vulkan. AMD's headers for the two APIs declare types
+// that conflict, so the code for each API is in a file of its own.
+namespace fsr::backends
+{
+    // Adds the backend's description to the end of a chain of descriptions, then calls create with the chain. first is
+    // the start of the chain and last is its current end.
+    ffxReturnCode_t CreateD3D12(
+        PfnFfxCreateContext create, ffxContext* context, ffxApiHeader* first, ffxApiHeader* last, void* device);
+    ffxReturnCode_t CreateVulkan(PfnFfxCreateContext create, ffxContext* context, ffxApiHeader* first,
+        ffxApiHeader* last, const VulkanDevice& device);
+
+    // Runs a version query for the Vulkan device. The query's device field must point to a VkDeviceContext, so this
+    // function builds one from the device.
+    ffxReturnCode_t QueryVersionsVulkan(PfnFfxQuery query, ffxQueryDescGetVersions& versions, const VulkanDevice& device);
+
+    FfxApiResource ResourceD3D12(void* texture, uint32_t state);
+    FfxApiResource ResourceVulkan(const VulkanImage& image, uint32_t state);
+}

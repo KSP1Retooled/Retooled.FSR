@@ -64,7 +64,7 @@ namespace
     void PrintVersions(void* device)
     {
         std::printf("versions offered:");
-        for (const std::string& version : fsr::ListVersions(device))
+        for (const std::string& version : fsr::ListVersions(device, fsr::GraphicsApi::Direct3D12))
             std::printf(" %s", version.c_str());
         std::printf("\n");
     }
@@ -261,7 +261,7 @@ namespace
         fsr::SetLog(Log);
         fsr::Options options{Width, Height, Width, Height, ContextFlags};
         void* upscaler = nullptr;
-        int32_t created = fsr::Create(gpu.device.Get(), options, &upscaler);
+        int32_t created = fsr::Create(gpu.device.Get(), fsr::GraphicsApi::Direct3D12, options, &upscaler);
         PrintVersions(gpu.device.Get());
         if (!Check("create", created))
             return false;
@@ -343,7 +343,7 @@ namespace
         fsr::SetLog(Log);
         fsr::Options options{Width, Height, Width, Height, ContextFlags};
         void* upscaler = nullptr;
-        int32_t created = fsr::Create(sidecar->Device(), options, &upscaler);
+        int32_t created = fsr::Create(sidecar->Device(), fsr::GraphicsApi::Direct3D12, options, &upscaler);
         PrintVersions(sidecar->Device());
         if (!Check("create", created))
             return false;

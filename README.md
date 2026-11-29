@@ -4,8 +4,8 @@ AMD FSR upscaling and native anti-aliasing for Unity's built-in render pipeline 
 
 The package calls FSR through AMD's FSR API, from the FSR SDK 2.4.0. FSR records its work with the graphics API's
 own objects, which C# can't reach, so the package includes a small native plugin, `Retooled.FSR.Native.dll`, that Unity calls
-on the render thread. The plugin loads AMD's `amd_fidelityfx_loader_dx12.dll` from its own folder and makes every SDK
-call there. `FsrContext` is the C# side.
+on the render thread. The plugin loads AMD's `amd_fidelityfx_loader_dx12.dll`, or `amd_fidelityfx_loader_vk.dll` on
+Vulkan, from its own folder and makes every SDK call there. `FsrContext` is the C# side.
 
 The FSR API picks the FSR version for the GPU. Recent AMD GPUs get FSR 4, which uses machine learning. Every other
 GPU gets FSR 3.1. `context.Status.Version` says which one is running, and `context.Versions` lists every
@@ -16,8 +16,11 @@ own.
 
 - Direct3D 12, on a Unity version that has the `IUnityGraphicsD3D12v8` plugin interface. Any GPU vendor works.
 - Direct3D 11 also works on Windows 10 or later, through a Direct3D 12 device next to Unity's. See below.
-- Vulkan is not supported yet. The SDK has Vulkan DLLs, but the plugin doesn't use them. FSR doesn't run on OpenGL,
-  Linux or macOS.
+- Vulkan works too. FSR 3.1 runs on Unity's Vulkan device as it is. FSR 4 also needs cooperative matrices and 8-bit
+  floats, and the plugin turns them on when Unity creates its Vulkan device. So the plugin has to load before the
+  device exists. Its import settings mark it to load on startup, and players load such plugins before they create
+  the device. Leave that setting on.
+- FSR doesn't run on OpenGL, Linux or macOS.
 
 On anything else a context fails, and `context.Status` says why.
 
@@ -63,11 +66,12 @@ pass them yet.
 ## How it works with Unity
 
 - The plugin asks Unity to move the input textures into the shader-resource state and the output into the
-  unordered-access state, so Unity adds the barriers and keeps tracking the states. FSR binds its own descriptor
-  heaps and pipeline, and Unity restores its own state after the plugin event.
+  unordered-access state. On Vulkan it asks for the matching image layouts. Unity then adds the barriers and keeps
+  tracking the states. FSR binds its own descriptors and pipeline, and Unity restores its own state after the plugin
+  event.
 - FSR frees a context's textures as soon as the context is destroyed, even if the GPU is still running that
-  context's last frames. So the plugin keeps a disposed context until Unity's frame fence shows that those frames are
-  done, and frees it then.
+  context's last frames. So the plugin keeps a disposed context until those frames are done, and frees it then. On
+  Direct3D 12 it learns that from Unity's frame fence, and on Vulkan from Unity's frame numbers.
 - The FSR DLLs load when the first context is created. A game that never creates a context never loads them.
 - The FSR API has no Direct3D 11 backend. On Direct3D 11 the plugin creates a Direct3D 12 device on the same GPU
   with the first context. Each frame it copies the inputs into textures that both devices share and signals a shared
@@ -90,12 +94,13 @@ pass them yet.
 
 ## Building the plugin
 
-Needs CMake, Ninja, LLVM's `clang-cl` and the Windows SDK. The plugin needs four headers from the SDK's
-`Kits/FidelityFX` folder, at the same paths under `Native~/fidelityfx`:
+Needs CMake, Ninja, LLVM's `clang-cl`, the Windows SDK and the Vulkan SDK's headers. The plugin needs five headers
+from the SDK's `Kits/FidelityFX` folder, at the same paths under `Native~/fidelityfx`:
 
 - `api/include/ffx_api.h`
 - `api/include/ffx_api_types.h`
 - `api/include/dx12/ffx_api_dx12.h`
+- `api/include/vk/ffx_api_vk.h`
 - `upscalers/include/ffx_upscale.h`
 
 ```powershell
@@ -110,8 +115,8 @@ once on Direct3D 12, and once on Direct3D 11 through the second device.
 
 ## Licenses
 
-- `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` in `Plugins/x86_64` are AMD's signed
-  builds from the SDK's `Kits/FidelityFX/signedbin` folder. They and the headers in `Native~/fidelityfx` are under
-  the MIT license in `Native~/fidelityfx/license.md`. AMD requires applications to call the FSR API through its
+- The `amd_fidelityfx_loader` and `amd_fidelityfx_upscaler` DLLs in `Plugins/x86_64`, for Direct3D 12 and Vulkan,
+  are AMD's signed builds from the SDK's `Kits/FidelityFX/signedbin` folder. They and the headers in
+  `Native~/fidelityfx` are under the MIT license in `Native~/fidelityfx/license.md`. AMD requires applications to call the FSR API through its
   signed DLLs.
 - The headers in `Native~/unity` are Unity's, under the Unity Companion License in `Native~/unity/LICENSE.md`.

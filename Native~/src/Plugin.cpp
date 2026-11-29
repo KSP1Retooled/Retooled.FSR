@@ -5,19 +5,22 @@
 #include <string>
 #include <vector>
 
-// Unity's Direct3D headers expect the Direct3D and DXGI types to be declared already.
+// Unity's graphics headers expect the Direct3D, DXGI and Vulkan types to be declared already.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi.h>
+#include <vulkan/vulkan.h>
 
 #include "Fsr.h"
 #include "IUnityGraphics.h"
 #include "IUnityGraphicsD3D11.h"
 #include "IUnityGraphicsD3D12.h"
+#include "IUnityGraphicsVulkan.h"
 #include "IUnityInterface.h"
 #include "IUnityLog.h"
 #include "Sidecar.h"
+#include "VulkanSetup.h"
 
 namespace
 {
@@ -84,8 +87,8 @@ namespace
     struct Retired
     {
         void* upscaler;
-        // The value that the device's fence reaches when the GPU has finished the upscaler's last frame: Unity's
-        // frame fence on Direct3D 12, or the sidecar's fence on Direct3D 11.
+        // The value that marks when the GPU has finished the upscaler's last frame. On Direct3D 12 it is a value of
+        // Unity's frame fence, and on Direct3D 11 a value of the sidecar's fence. On Vulkan it is Unity's frame number.
         uint64_t fenceValue;
     };
 
@@ -94,6 +97,8 @@ namespace
     IUnityLog* unityLog;
     IUnityGraphicsD3D12v8* d3d12;
     IUnityGraphicsD3D11* d3d11;
+    IUnityGraphicsVulkanV2* vulkan;
+    fsr::VulkanDevice vulkanDevice;
     UnityGfxRenderer renderer = kUnityGfxRendererNull;
     std::atomic<int32_t> logLevel{LogWarnings};
 
@@ -118,6 +123,41 @@ namespace
         unityLog->Log(error ? kUnityLogTypeError : kUnityLogTypeWarning, text.c_str(), "", 0);
     }
 
+    // Reads Unity's frame numbers on Vulkan: the number of the frame that Unity is recording, and of the last frame
+    // that the GPU has finished.
+    bool VulkanFrames(uint64_t& current, uint64_t& safe)
+    {
+        UnityVulkanRecordingState recording{};
+        if (!vulkan->CommandRecordingState(&recording, kUnityVulkanGraphicsQueueAccess_DontCare))
+            return false;
+
+        current = recording.currentFrameNumber;
+        safe = recording.safeFrameNumber;
+        return true;
+    }
+
+    uint64_t CompletedFence()
+    {
+        if (d3d12 != nullptr)
+            return d3d12->GetFrameFence()->GetCompletedValue();
+        if (sidecar != nullptr)
+            return sidecar->Completed();
+
+        uint64_t current = 0;
+        uint64_t safe = 0;
+        if (vulkan != nullptr && VulkanFrames(current, safe))
+            return safe;
+        return 0;
+    }
+
+    void WaitForVulkanIdle()
+    {
+        UnityVulkanInstance instance = vulkan->Instance();
+        auto getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(vulkanDevice.getDeviceProcAddr);
+        auto waitIdle = reinterpret_cast<PFN_vkDeviceWaitIdle>(getDeviceProcAddr(instance.device, "vkDeviceWaitIdle"));
+        waitIdle(instance.device);
+    }
+
     // Destroys the retired upscalers that the GPU has finished with, or all of them.
     void Collect(bool all)
     {
@@ -126,9 +166,9 @@ namespace
 
         if (all && sidecar != nullptr)
             sidecar->WaitForIdle();
-        uint64_t completed = d3d12 != nullptr ? d3d12->GetFrameFence()->GetCompletedValue()
-            : sidecar != nullptr ? sidecar->Completed()
-            : 0;
+        if (all && vulkan != nullptr)
+            WaitForVulkanIdle();
+        uint64_t completed = CompletedFence();
         std::erase_if(retired, [&](const Retired& entry)
         {
             if (!all && completed < entry.fenceValue)
@@ -138,6 +178,28 @@ namespace
         });
     }
 
+    void SetUpVulkan()
+    {
+        vulkan = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsVulkanV2);
+        if (vulkan == nullptr)
+            return;
+
+        UnityVulkanInstance instance = vulkan->Instance();
+        vulkanDevice.physicalDevice = instance.physicalDevice;
+        vulkanDevice.device = instance.device;
+        vulkanDevice.getDeviceProcAddr = reinterpret_cast<void*>(
+            instance.getInstanceProcAddr(instance.instance, "vkGetDeviceProcAddr"));
+
+        // FSR runs compute shaders, which can't run inside a render pass. It also binds its own pipeline and
+        // descriptors, so Unity has to restore its own state afterwards.
+        UnityVulkanPluginEventConfig config{};
+        config.renderPassPrecondition = kUnityVulkanRenderPass_EnsureOutside;
+        config.graphicsQueueAccess = kUnityVulkanGraphicsQueueAccess_DontCare;
+        config.flags = kUnityVulkanEventConfigFlag_EnsurePreviousFrameSubmission
+            | kUnityVulkanEventConfigFlag_ModifiesCommandBuffersState;
+        vulkan->ConfigureEvent(EvaluateEvent, &config);
+    }
+
     void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType type)
     {
         if (type == kUnityGfxDeviceEventInitialize)
@@ -145,12 +207,15 @@ namespace
             renderer = graphics->GetRenderer();
             d3d12 = nullptr;
             d3d11 = nullptr;
+            vulkan = nullptr;
             // Version 8 is the first that lets a plugin ask Unity for a resource state.
             // UNITY_GET_INTERFACE ends in a semicolon, so an else can't follow it.
             if (renderer == kUnityGfxRendererD3D12)
                 d3d12 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D12v8);
             if (renderer == kUnityGfxRendererD3D11)
                 d3d11 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D11);
+            if (renderer == kUnityGfxRendererVulkan)
+                SetUpVulkan();
         }
         else if (type == kUnityGfxDeviceEventShutdown)
         {
@@ -162,14 +227,23 @@ namespace
             renderer = kUnityGfxRendererNull;
             d3d12 = nullptr;
             d3d11 = nullptr;
+            vulkan = nullptr;
         }
     }
 
     // The device that upscalers are created on, or null with the reason in result.
-    ID3D12Device* UpscalerDevice(int32_t& result)
+    void* UpscalerDevice(int32_t& result, fsr::GraphicsApi& api)
     {
+        api = fsr::GraphicsApi::Direct3D12;
         if (d3d12 != nullptr)
             return d3d12->GetDevice();
+
+        if (vulkan != nullptr)
+        {
+            api = fsr::GraphicsApi::Vulkan;
+            return &vulkanDevice;
+        }
+
         if (d3d11 == nullptr)
         {
             result = fsr::ErrorUnsupportedGraphicsApi;
@@ -199,12 +273,13 @@ namespace
         int32_t result = fsr::NotRun;
         fsr::Info info{};
         std::vector<std::string> versions;
-        if (ID3D12Device* device = UpscalerDevice(result))
+        fsr::GraphicsApi api;
+        if (void* device = UpscalerDevice(result, api))
         {
-            result = fsr::Create(device, options, &context.upscaler);
+            result = fsr::Create(device, api, options, &context.upscaler);
             if (result == fsr::Ok)
                 info = fsr::Describe(context.upscaler);
-            versions = fsr::ListVersions(device);
+            versions = fsr::ListVersions(device, api);
         }
 
         std::lock_guard lock(context.mutex);
@@ -212,6 +287,40 @@ namespace
         context.status.info = info;
         context.versions = std::move(versions);
         context.status.stage = result == fsr::Ok ? Stage::Ready : Stage::Failed;
+    }
+
+    // Asks Unity to move a texture into the layout that FSR needs, and fills in what FSR has to know about its image.
+    bool AccessImage(void* texture, VkImageLayout layout, VkAccessFlags access, fsr::VulkanImage& result)
+    {
+        UnityVulkanImage image{};
+        VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        if (!vulkan->AccessTexture(texture, &subresource, layout, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access,
+                kUnityVulkanResourceAccess_PipelineBarrier, &image))
+            return false;
+
+        result = {image.image, static_cast<uint32_t>(image.format), image.extent.width, image.extent.height,
+            image.usage};
+        return true;
+    }
+
+    int32_t EvaluateVulkan(void* upscaler, const fsr::Frame& frame)
+    {
+        constexpr VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr VkAccessFlags readAccess = VK_ACCESS_SHADER_READ_BIT;
+        fsr::VulkanImage images[4]{};
+        bool accessed = AccessImage(frame.color, read, readAccess, images[0])
+            && AccessImage(frame.depth, read, readAccess, images[1])
+            && AccessImage(frame.motion, read, readAccess, images[2])
+            && AccessImage(frame.output, VK_IMAGE_LAYOUT_GENERAL, readAccess | VK_ACCESS_SHADER_WRITE_BIT, images[3]);
+        if (!accessed)
+            return fsr::ErrorVulkanAccess;
+
+        // Unity may record barriers into the command buffer while it gives out the textures, so the recording state is
+        // read after that.
+        UnityVulkanRecordingState recording{};
+        if (!vulkan->CommandRecordingState(&recording, kUnityVulkanGraphicsQueueAccess_DontCare))
+            return fsr::ErrorVulkanAccess;
+        return fsr::Evaluate(upscaler, frame, recording.commandBuffer, images);
     }
 
     void Evaluate(const FrameSlot& slot)
@@ -230,6 +339,10 @@ namespace
         if (sidecar != nullptr)
         {
             result = sidecar->Evaluate(context.upscaler, frame);
+        }
+        else if (vulkan != nullptr)
+        {
+            result = EvaluateVulkan(context.upscaler, frame);
         }
         else
         {
@@ -254,17 +367,22 @@ namespace
     }
 
     // The GPU may still be running this upscaler's passes, and FSR releases its textures as soon as the upscaler is
-    // destroyed. So the upscaler waits in the retired list until the GPU has finished them: on Direct3D 12, the frame
-    // that Unity is recording, and on Direct3D 11, the sidecar's last evaluation.
+    // destroyed. So the upscaler waits in the retired list until the GPU has finished those passes. On Direct3D 12 and
+    // Vulkan, it waits for the frame that Unity is recording. On Direct3D 11, it waits for the sidecar's last
+    // evaluation.
     //
     // Unity can send this event after the device's shutdown event when it quits. The device is gone by then, so the
     // upscaler is left to the end of the process.
     void Destroy(Context* context)
     {
+        uint64_t current = 0;
+        uint64_t safe = 0;
         if (context->upscaler != nullptr && d3d12 != nullptr)
             retired.push_back({context->upscaler, d3d12->GetNextFrameFenceValue()});
         else if (context->upscaler != nullptr && sidecar != nullptr)
             retired.push_back({context->upscaler, sidecar->Submitted()});
+        else if (context->upscaler != nullptr && vulkan != nullptr && VulkanFrames(current, safe))
+            retired.push_back({context->upscaler, current});
         delete context;
     }
 
@@ -298,6 +416,7 @@ extern "C"
         graphics = UNITY_GET_INTERFACE(interfaces, IUnityGraphics);
         unityLog = UNITY_GET_INTERFACE(interfaces, IUnityLog);
         graphics->RegisterDeviceEventCallback(OnGraphicsDeviceEvent);
+        InterceptVulkanInitialization(interfaces, OnLog);
 
         // A plugin loaded after the device was created misses the initialize event.
         OnGraphicsDeviceEvent(kUnityGfxDeviceEventInitialize);

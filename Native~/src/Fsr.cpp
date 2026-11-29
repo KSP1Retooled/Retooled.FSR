@@ -7,9 +7,8 @@
 #include <vector>
 
 #include <windows.h>
-#include <d3d12.h>
 
-#include "api/include/dx12/ffx_api_dx12.h"
+#include "FsrBackends.h"
 #include "upscalers/include/ffx_upscale.h"
 
 namespace
@@ -21,10 +20,12 @@ namespace
         PfnFfxQuery Query = nullptr;
         PfnFfxDispatch Dispatch = nullptr;
         bool loaded = false;
+        std::once_flag loadOnce;
     };
 
-    Library library;
-    std::once_flag loadOnce;
+    // One library for each fsr::GraphicsApi. Only the library for the API that Create was called with gets loaded.
+    Library libraries[2];
+    std::atomic<Library*> current{nullptr};
     std::atomic<fsr::LogFunction*> logFunction{nullptr};
 
     std::wstring ModuleDirectory()
@@ -56,17 +57,18 @@ namespace
         return function != nullptr;
     }
 
-    // The loader DLL uses an upscaler DLL that is already loaded, then looks next to the application's executable, and
-    // only then in its own folder. Unity ships an older upscaler DLL next to its executables, so the one in the folder
-    // of this module is loaded first. The loader then finds it by name and the two versions match.
-    void Load()
+    // The loader DLL first uses an upscaler DLL that is already loaded. Then it looks next to the application's
+    // executable, and only then in its own folder. Unity ships an older Direct3D 12 upscaler DLL next to its
+    // executables. So this function loads the upscaler in this module's folder first. The loader then finds it by
+    // name, and the loader and upscaler versions match.
+    void Load(Library& library, const wchar_t* suffix)
     {
         std::wstring directory = ModuleDirectory();
-        std::wstring upscaler = directory + L"amd_fidelityfx_upscaler_dx12.dll";
+        std::wstring upscaler = directory + L"amd_fidelityfx_upscaler_" + suffix + L".dll";
         if (LoadLibraryExW(upscaler.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) == nullptr)
             return;
 
-        std::wstring path = directory + L"amd_fidelityfx_loader_dx12.dll";
+        std::wstring path = directory + L"amd_fidelityfx_loader_" + suffix + L".dll";
         HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (module == nullptr)
             return;
@@ -75,6 +77,16 @@ namespace
             && Resolve(module, "ffxDestroyContext", library.DestroyContext)
             && Resolve(module, "ffxQuery", library.Query)
             && Resolve(module, "ffxDispatch", library.Dispatch);
+    }
+
+    Library& LoadLibraryFor(fsr::GraphicsApi api)
+    {
+        Library& library = libraries[static_cast<int32_t>(api)];
+        const wchar_t* suffix = L"dx12";
+        if (api == fsr::GraphicsApi::Vulkan)
+            suffix = L"vk";
+        std::call_once(library.loadOnce, [&] { Load(library, suffix); });
+        return library;
     }
 
     void OnMessage(uint32_t type, const wchar_t* message)
@@ -89,10 +101,6 @@ namespace
         log(static_cast<int32_t>(type), text.c_str());
     }
 
-    FfxApiResource ToResource(void* texture, uint32_t resourceState)
-    {
-        return ffxApiGetResourceDX12(static_cast<ID3D12Resource*>(texture), resourceState);
-    }
 }
 
 namespace fsr
@@ -109,22 +117,18 @@ namespace fsr
             log(0, message);
     }
 
-    int32_t Create(void* device, const Options& options, void** upscaler)
+    int32_t Create(void* device, GraphicsApi api, const Options& options, void** upscaler)
     {
         *upscaler = nullptr;
-        std::call_once(loadOnce, Load);
+        Library& library = LoadLibraryFor(api);
         if (!library.loaded)
             return ErrorLibraryMissing;
-
-        ffxCreateBackendDX12Desc backend{};
-        backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
-        backend.device = static_cast<ID3D12Device*>(device);
+        current = &library;
 
         // Tells the upscaler DLL, or a newer one in the graphics driver, which version of the API these structures
-        // come from.
+        // come from. The backend's description goes after it in the chain.
         ffxCreateContextDescUpscaleVersion version{};
         version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
-        version.header.pNext = &backend.header;
         version.version = FFX_UPSCALER_VERSION;
 
         ffxCreateContextDescUpscale create{};
@@ -136,7 +140,17 @@ namespace fsr
         create.fpMessage = OnMessage;
 
         ffxContext context = nullptr;
-        ffxReturnCode_t result = library.CreateContext(&context, &create.header, nullptr);
+        ffxReturnCode_t result;
+        if (api == GraphicsApi::Vulkan)
+        {
+            const auto& vulkan = *static_cast<const VulkanDevice*>(device);
+            result = backends::CreateVulkan(library.CreateContext, &context, &create.header, &version.header, vulkan);
+        }
+        else
+        {
+            result = backends::CreateD3D12(library.CreateContext, &context, &create.header, &version.header, device);
+        }
+
         if (result == FFX_API_RETURN_OK)
             *upscaler = context;
         return static_cast<int32_t>(result);
@@ -145,6 +159,7 @@ namespace fsr
     Info Describe(void* upscaler)
     {
         Info info{};
+        Library& library = *current;
         ffxContext context = upscaler;
 
         ffxQueryGetProviderVersion version{};
@@ -162,23 +177,31 @@ namespace fsr
         return info;
     }
 
-    std::vector<std::string> ListVersions(void* device)
+    std::vector<std::string> ListVersions(void* device, GraphicsApi api)
     {
+        Library& library = LoadLibraryFor(api);
         if (!library.loaded)
             return {};
+
+        // The query's device is an ID3D12Device, or a VkDeviceContext on Vulkan.
+        auto run = [&](ffxQueryDescGetVersions& query) {
+            if (api == GraphicsApi::Vulkan)
+                return backends::QueryVersionsVulkan(library.Query, query, *static_cast<const VulkanDevice*>(device));
+            query.device = device;
+            return library.Query(nullptr, &query.header);
+        };
 
         ffxQueryDescGetVersions query{};
         query.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
         query.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-        query.device = device;
         uint64_t count = 0;
         query.outputCount = &count;
-        if (library.Query(nullptr, &query.header) != FFX_API_RETURN_OK || count == 0)
+        if (run(query) != FFX_API_RETURN_OK || count == 0)
             return {};
 
         std::vector<const char*> names(count, nullptr);
         query.versionNames = names.data();
-        if (library.Query(nullptr, &query.header) != FFX_API_RETURN_OK)
+        if (run(query) != FFX_API_RETURN_OK)
             return {};
 
         std::vector<std::string> versions;
@@ -191,15 +214,26 @@ namespace fsr
         return versions;
     }
 
-    int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList)
+    int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList, const VulkanImage* images)
     {
         ffxDispatchDescUpscale dispatch{};
         dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
         dispatch.commandList = commandList;
-        dispatch.color = ToResource(frame.color, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        dispatch.depth = ToResource(frame.depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        dispatch.motionVectors = ToResource(frame.motion, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        dispatch.output = ToResource(frame.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (images != nullptr)
+        {
+            dispatch.color = backends::ResourceVulkan(images[0], FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.depth = backends::ResourceVulkan(images[1], FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.motionVectors = backends::ResourceVulkan(images[2], FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.output = backends::ResourceVulkan(images[3], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        else
+        {
+            dispatch.color = backends::ResourceD3D12(frame.color, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.depth = backends::ResourceD3D12(frame.depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.motionVectors = backends::ResourceD3D12(frame.motion, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+            dispatch.output = backends::ResourceD3D12(frame.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+
         dispatch.jitterOffset = {frame.jitterX, frame.jitterY};
         // FSR wants the offset to the previous position in render pixels.
         dispatch.motionVectorScale = {
@@ -220,12 +254,12 @@ namespace fsr
         dispatch.flags = frame.flags;
 
         ffxContext context = upscaler;
-        return static_cast<int32_t>(library.Dispatch(&context, &dispatch.header));
+        return static_cast<int32_t>(current.load()->Dispatch(&context, &dispatch.header));
     }
 
     int32_t Destroy(void* upscaler)
     {
         ffxContext context = upscaler;
-        return static_cast<int32_t>(library.DestroyContext(&context, nullptr));
+        return static_cast<int32_t>(current.load()->DestroyContext(&context, nullptr));
     }
 }
