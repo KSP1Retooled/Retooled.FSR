@@ -4,8 +4,8 @@
 #include <string>
 #include <vector>
 
-// FSR upscaling through AMD's FSR API on Direct3D 12, without anything from Unity. Plugin.cpp calls this from Unity's
-// render thread, and the test harness calls it on a device that it creates itself.
+// FSR upscaling through AMD's FSR API on Direct3D 12 or Vulkan, without anything from Unity. Plugin.cpp calls this
+// from Unity's render thread, and the test harness calls it on a device that it creates itself.
 //
 // Every function must be called from the thread that records the device's command lists.
 namespace fsr
@@ -17,9 +17,40 @@ namespace fsr
     constexpr int32_t ErrorUnsupportedGraphicsApi = 1001;
     // The Direct3D 12 device that runs FSR next to a Direct3D 11 device could not be set up. See Sidecar.h.
     constexpr int32_t ErrorSidecarFailed = 1002;
+    // On Vulkan, Unity didn't give the plugin a texture's image or the command buffer to record into.
+    constexpr int32_t ErrorVulkanAccess = 1003;
 
     // The type is an FfxApiMsgType: 0 for an error, 1 for a warning.
     using LogFunction = void(int32_t type, const char* message);
+
+    // AMD ships a loader DLL and an upscaler DLL for each API: amd_fidelityfx_loader_dx12.dll and
+    // amd_fidelityfx_loader_vk.dll, each with its upscaler. A process only uses the pair for one API.
+    enum class GraphicsApi : int32_t
+    {
+        Direct3D12 = 0,
+        Vulkan = 1,
+    };
+
+    // The device to create upscalers on with Vulkan. The handles are VkPhysicalDevice and VkDevice. The function is the
+    // device's PFN_vkGetDeviceProcAddr.
+    struct VulkanDevice
+    {
+        void* physicalDevice;
+        void* device;
+        void* getDeviceProcAddr;
+    };
+
+    // What FSR has to know about a texture on Vulkan. Vulkan has no way to look up an image's size or format from its
+    // handle, so the caller passes them. The handle is a VkImage, the format is a VkFormat, and the usage is
+    // VkImageUsageFlags.
+    struct VulkanImage
+    {
+        void* image;
+        uint32_t format;
+        uint32_t width;
+        uint32_t height;
+        uint32_t usage;
+    };
 
     // Shared with C# as FsrNative.Options, field for field.
     struct Options
@@ -35,9 +66,11 @@ namespace fsr
 
     // Shared with C# as FsrNative.Frame, field for field.
     //
-    // Textures are ID3D12Resource pointers. When the frame is evaluated, the inputs must be in the state
-    // D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE and the output in D3D12_RESOURCE_STATE_UNORDERED_ACCESS. FSR
-    // returns them in the same states.
+    // Textures are ID3D12Resource pointers, or Unity's native texture pointers on Vulkan. When the frame is evaluated,
+    // the inputs must be in the state D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE and the output in
+    // D3D12_RESOURCE_STATE_UNORDERED_ACCESS. On Vulkan, the inputs must be in the layout
+    // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL and the output in VK_IMAGE_LAYOUT_GENERAL. FSR returns them in the same
+    // states.
     struct Frame
     {
         void* color;
@@ -87,19 +120,20 @@ namespace fsr
     // Sends an error of this module's own to the log function.
     void LogError(const char* message);
 
-    // Creates an upscaler on an ID3D12Device. The first call loads amd_fidelityfx_loader_dx12.dll from the folder of
-    // this module. Creation compiles FSR's shaders, so it can take a moment.
-    int32_t Create(void* device, const Options& options, void** upscaler);
+    // Creates an upscaler on an ID3D12Device or a VulkanDevice. The first call loads the loader DLL for the API from
+    // the folder of this module. Creating an upscaler compiles FSR's shaders, so it can take a moment.
+    int32_t Create(void* device, GraphicsApi api, const Options& options, void** upscaler);
 
     Info Describe(void* upscaler);
 
-    // Every FSR version that the API offers for an ID3D12Device, in the API's order, or none if the API didn't load.
+    // Every FSR version that the API offers for the device, in the API's order. Returns none if the API didn't load.
     // Call it after Create, which loads the API, whether or not Create succeeded.
-    std::vector<std::string> ListVersions(void* device);
+    std::vector<std::string> ListVersions(void* device, GraphicsApi api);
 
-    // Records the FSR passes into an ID3D12GraphicsCommandList. FSR binds its own descriptor heaps, root signature and
-    // pipeline, and the caller restores the command list's state afterwards.
-    int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList);
+    // Records the FSR passes into an ID3D12GraphicsCommandList or a VkCommandBuffer. FSR binds its own descriptors and
+    // pipeline, so the caller restores the command buffer's state afterwards. On Vulkan, also pass images: the color,
+    // depth, motion and output textures, in that order. On Direct3D 12, images isn't used.
+    int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList, const VulkanImage* images = nullptr);
 
     // Releases the upscaler and its textures at once. The GPU must have finished every command list that Evaluate
     // recorded into.
