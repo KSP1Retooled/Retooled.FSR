@@ -313,4 +313,11 @@ namespace fsr
             return nullptr;
         return sidecar;
     }
+
+    ID3D12Device* Sidecar::CreateDevice(ID3D11Device* device)
+    {
+        if (device == nullptr)
+            return nullptr;
+        return CreateDeviceOnAdapter(device).Detach();
+    }
 }

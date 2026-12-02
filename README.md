@@ -12,6 +12,10 @@ GPU gets FSR 3.1. `context.Status.Version` says which one is running, and `conte
 version the API offers for the GPU. A newer AMD graphics driver can also replace the version in this package with its
 own.
 
+To show the version before FSR runs, such as in a settings screen, call `FsrContext.QueryVersions()` and
+read `FsrContext.DefaultVersion` once `FsrContext.OfferedVersions` is no longer null. The query creates no context, so
+it allocates none of FSR's resources.
+
 ## Requirements
 
 - Direct3D 12, on a Unity version that has the `IUnityGraphicsD3D12v8` plugin interface. Any GPU vendor works.

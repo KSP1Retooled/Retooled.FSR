@@ -59,6 +59,28 @@ public class FsrContextTests
         }
     }
 
+    // The test gets the versions without a context. A context that it creates
+    // afterwards gets the first version in the list.
+    [UnityTest]
+    public IEnumerator QueriesVersionsWithoutAContext()
+    {
+        RequirePlugin();
+        if (!ExpectFsr)
+            Assert.Ignore("FSR needs Direct3D 12 or 11");
+
+        FsrContext.QueryVersions();
+        yield return WaitWhile(() => FsrContext.OfferedVersions == null);
+        Assert.That(FsrContext.OfferedVersions, Is.Not.Null);
+
+        using var context = new FsrContext(Size, Size, Flags);
+        yield return WaitWhile(() => context.Status.Stage == FsrStage.Pending);
+        FsrStatus status = context.Status;
+        RequireRuntime(status);
+        Assert.That(status.Stage, Is.EqualTo(FsrStage.Ready), status.ToString());
+        Assert.That(FsrContext.OfferedVersions, Is.EqualTo(context.Versions));
+        Assert.That(FsrContext.DefaultVersion, Is.EqualTo(status.Version));
+    }
+
     // A flat image with no motion has one right answer, so the output has to match the input.
     [UnityTest]
     public IEnumerator NativeAaReproducesAFlatImage()

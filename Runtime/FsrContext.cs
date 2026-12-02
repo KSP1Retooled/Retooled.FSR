@@ -21,6 +21,10 @@ public sealed class FsrContext : IDisposable
 {
     static IntPtr eventFunction;
 
+    static bool versionsQueued;
+
+    static string[] offeredVersions;
+
     readonly CommandBuffer commands = new() { name = "FSR" };
 
     IntPtr native;
@@ -54,6 +58,76 @@ public sealed class FsrContext : IDisposable
     public static FsrLogLevel LogLevel
     {
         set => FsrNative.RetooledFSR_SetLogLevel(value);
+    }
+
+    /// <summary>
+    /// Every FSR version that the API offers for the GPU, newest first.
+    /// <see cref="QueryVersions"/> finds them without creating a context. Null
+    /// until the query has run. Empty if the FSR DLLs didn't load or if the
+    /// graphics API has no FSR.
+    /// </summary>
+    /// <remarks>A trailing " *" marks a version from the graphics
+    /// driver.</remarks>
+    public static IReadOnlyList<string> OfferedVersions
+    {
+        get
+        {
+            if (offeredVersions != null)
+                return offeredVersions;
+
+            int count = FsrNative.RetooledFSR_GetDeviceVersions(null, 0);
+            if (count < 0)
+                return null;
+
+            var names = new IntPtr[count];
+            FsrNative.RetooledFSR_GetDeviceVersions(names, count);
+            offeredVersions = Array.ConvertAll(names, Marshal.PtrToStringAnsi);
+            return offeredVersions;
+        }
+    }
+
+    /// <summary>
+    /// The version that a new context gets. Null until
+    /// <see cref="QueryVersions"/> has run, or if the API offers no version.
+    /// </summary>
+    /// <remarks>
+    /// The API picks the newest version in this package. It picks a version
+    /// from the graphics driver only if that version is newer still. The
+    /// version that it picks is always the first one in
+    /// <see cref="OfferedVersions"/>.
+    /// </remarks>
+    public static string DefaultVersion
+    {
+        get
+        {
+            IReadOnlyList<string> versions = OfferedVersions;
+            if (versions == null || versions.Count == 0)
+                return null;
+            return versions[0];
+        }
+    }
+
+    /// <summary>
+    /// Queues a query for the FSR versions that the API offers for the GPU, so
+    /// that a settings screen can show the version before FSR runs. Later calls
+    /// do nothing.
+    /// </summary>
+    /// <remarks>
+    /// The query runs as a plugin event on the render thread. It doesn't create
+    /// a context, so FSR allocates none of its resources. On Direct3D 11, the
+    /// query creates a Direct3D 12 device on Unity's adapter and releases the
+    /// device afterwards. Read <see cref="OfferedVersions"/> once it is no
+    /// longer null.
+    /// </remarks>
+    public static void QueryVersions()
+    {
+        if (versionsQueued)
+            return;
+
+        using var query = new CommandBuffer { name = "FSR versions" };
+        query.IssuePluginEventAndData(EventFunction, (int)FsrNative.Event.QueryVersions, IntPtr.Zero);
+        Graphics.ExecuteCommandBuffer(query);
+        versionsQueued = true;
     }
 
     internal static IntPtr EventFunction

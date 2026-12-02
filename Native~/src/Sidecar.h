@@ -24,6 +24,13 @@ namespace fsr
         // or if the Direct3D 11 device has no shared fences, which need Direct3D 11.4.
         static std::unique_ptr<Sidecar> Create(ID3D11Device* device);
 
+        // Creates a Direct3D 12 device on the same adapter as the Direct3D 11
+        // device, without the rest of a sidecar. Returns null if Direct3D 12 is
+        // missing. The caller must release the device. Direct3D 12 keeps one
+        // device for each adapter in a process, so if a sidecar already exists,
+        // this returns the sidecar's device.
+        static ID3D12Device* CreateDevice(ID3D11Device* device);
+
         virtual ~Sidecar() = default;
 
         // The device to create upscalers on.

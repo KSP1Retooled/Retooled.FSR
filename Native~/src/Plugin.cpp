@@ -40,6 +40,7 @@ namespace
         EvaluateEvent = 1,
         DestroyEvent = 2,
         CollectEvent = 3,
+        QueryVersionsEvent = 4,
     };
 
     // Shared with C# as FsrLogLevel.
@@ -109,6 +110,13 @@ namespace
     // that never uses FSR never creates the device. Used on the render thread only.
     std::unique_ptr<fsr::Sidecar> sidecar;
     bool sidecarTried;
+
+    // The FSR versions that the API offers for Unity's device. The query that
+    // finds them doesn't create an upscaler. Only the render thread writes
+    // them, and it writes them once.
+    std::mutex deviceVersionsMutex;
+    std::vector<std::string> deviceVersions;
+    bool deviceVersionsDone;
 
     // The FSR API may call this from its own threads. Unity's log accepts messages from any thread.
     void OnLog(int32_t type, const char* message)
@@ -386,6 +394,38 @@ namespace
         delete context;
     }
 
+    // On Direct3D 11, the query needs a Direct3D 12 device. This function
+    // creates only that device instead of a whole sidecar, and releases the
+    // device when the query is done.
+    std::vector<std::string> ListDeviceVersions()
+    {
+        if (d3d12 != nullptr)
+            return fsr::ListVersions(d3d12->GetDevice(), fsr::GraphicsApi::Direct3D12);
+        if (vulkan != nullptr)
+            return fsr::ListVersions(&vulkanDevice, fsr::GraphicsApi::Vulkan);
+        if (d3d11 == nullptr)
+            return {};
+
+        ID3D12Device* device = fsr::Sidecar::CreateDevice(d3d11->GetDevice());
+        if (device == nullptr)
+            return {};
+        std::vector<std::string> versions = fsr::ListVersions(device, fsr::GraphicsApi::Direct3D12);
+        device->Release();
+        return versions;
+    }
+
+    void QueryVersions()
+    {
+        if (deviceVersionsDone)
+            return;
+
+        fsr::SetLog(OnLog);
+        std::vector<std::string> versions = ListDeviceVersions();
+        std::lock_guard lock(deviceVersionsMutex);
+        deviceVersions = std::move(versions);
+        deviceVersionsDone = true;
+    }
+
     void UNITY_INTERFACE_API OnRenderEvent(int event, void* data)
     {
         switch (event)
@@ -401,6 +441,9 @@ namespace
             break;
         case CollectEvent:
             Collect(false);
+            break;
+        case QueryVersionsEvent:
+            QueryVersions();
             break;
         default:
             break;
@@ -466,6 +509,22 @@ extern "C"
         int32_t count = static_cast<int32_t>(context->versions.size());
         for (int32_t i = 0; i < count && i < capacity; i++)
             names[i] = context->versions[i].c_str();
+        return count;
+    }
+
+    // Writes the versions that the API offers for Unity's device into names, up
+    // to capacity of them. Returns how many versions the API offers, or -1 if
+    // the query event hasn't run yet. The names stay valid while the plugin is
+    // loaded.
+    UNITY_INTERFACE_EXPORT int32_t RetooledFSR_GetDeviceVersions(const char** names, int32_t capacity)
+    {
+        std::lock_guard lock(deviceVersionsMutex);
+        if (!deviceVersionsDone)
+            return -1;
+
+        int32_t count = static_cast<int32_t>(deviceVersions.size());
+        for (int32_t i = 0; i < count && i < capacity; i++)
+            names[i] = deviceVersions[i].c_str();
         return count;
     }
 

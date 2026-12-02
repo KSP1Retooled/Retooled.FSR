@@ -126,8 +126,9 @@ namespace fsr
 
     Info Describe(void* upscaler);
 
-    // Every FSR version that the API offers for the device, in the API's order. Returns none if the API didn't load.
-    // Call it after Create, which loads the API, whether or not Create succeeded.
+    // Every FSR version that the API offers for the device, in the API's order.
+    // Returns none if the API didn't load. The first call loads the API, as
+    // Create does. An upscaler doesn't have to exist.
     std::vector<std::string> ListVersions(void* device, GraphicsApi api);
 
     // Records the FSR passes into an ID3D12GraphicsCommandList or a VkCommandBuffer. FSR binds its own descriptors and
