@@ -6,20 +6,27 @@ using UnityEngine.Rendering;
 
 namespace Retooled.FSR;
 
-/// <summary>An FSR upscaling context on Unity's graphics device, for one view at one output size.</summary>
+/// <summary>An FSR upscaling context on Unity's graphics device, for one view
+/// at one output size.</summary>
 /// <remarks>
-/// FSR records its passes into the graphics API's own command list, so every call runs as a plugin event on the
-/// render thread. Methods queue or record those events and return at once. <see cref="Status"/> shows what the
-/// render thread has done so far.
+/// FSR records its passes into a command list of the graphics API, so every
+/// call runs as a plugin event on the render thread. Methods queue or record
+/// those events and return at once. <see cref="Status"/> shows what the render
+/// thread has done so far.
 ///
-/// Direct3D 12, Direct3D 11 and Vulkan are supported. On Direct3D 11 the plugin runs FSR on a Direct3D 12 device of
-/// its own and copies the textures between the two devices. On anything else the context fails and
-/// <see cref="Status"/> says why. The FSR API picks the FSR version for the GPU: FSR 4 on recent AMD GPUs and FSR 3.1
-/// on everything else.
+/// Direct3D 12, Direct3D 11 and Vulkan are supported. On Direct3D 11 the plugin
+/// runs FSR on a separate Direct3D 12 device and copies the textures between
+/// the two devices. On anything else the context fails and <see cref="Status"/>
+/// says why. The FSR API picks the FSR version for the GPU: FSR 4 on recent AMD
+/// GPUs and FSR 3.1 on everything else.
 /// </remarks>
 public sealed class FsrContext : IDisposable
 {
     static IntPtr eventFunction;
+
+    static bool versionsQueued;
+
+    static string[] offeredVersions;
 
     readonly CommandBuffer commands = new() { name = "FSR" };
 
@@ -54,6 +61,76 @@ public sealed class FsrContext : IDisposable
     public static FsrLogLevel LogLevel
     {
         set => FsrNative.RetooledFSR_SetLogLevel(value);
+    }
+
+    /// <summary>
+    /// Every FSR version that the API offers for the GPU, newest first.
+    /// <see cref="QueryVersions"/> finds them without creating a context. Null
+    /// until the query has run. Empty if the FSR DLLs didn't load or if the
+    /// graphics API has no FSR.
+    /// </summary>
+    /// <remarks>A trailing " *" marks a version from the graphics
+    /// driver.</remarks>
+    public static IReadOnlyList<string> OfferedVersions
+    {
+        get
+        {
+            if (offeredVersions != null)
+                return offeredVersions;
+
+            int count = FsrNative.RetooledFSR_GetDeviceVersions(null, 0);
+            if (count < 0)
+                return null;
+
+            var names = new IntPtr[count];
+            FsrNative.RetooledFSR_GetDeviceVersions(names, count);
+            offeredVersions = Array.ConvertAll(names, Marshal.PtrToStringAnsi);
+            return offeredVersions;
+        }
+    }
+
+    /// <summary>
+    /// The version that a new context gets. Null until
+    /// <see cref="QueryVersions"/> has run, or if the API offers no version.
+    /// </summary>
+    /// <remarks>
+    /// The API picks the newest version in this package. It picks a version
+    /// from the graphics driver only if that version is newer still. The
+    /// version that it picks is always the first one in
+    /// <see cref="OfferedVersions"/>.
+    /// </remarks>
+    public static string DefaultVersion
+    {
+        get
+        {
+            IReadOnlyList<string> versions = OfferedVersions;
+            if (versions == null || versions.Count == 0)
+                return null;
+            return versions[0];
+        }
+    }
+
+    /// <summary>
+    /// Queues a query for the FSR versions that the API offers for the GPU, so
+    /// that a settings screen can show the version before FSR runs. Later calls
+    /// do nothing.
+    /// </summary>
+    /// <remarks>
+    /// The query runs as a plugin event on the render thread. It doesn't create
+    /// a context, so FSR allocates none of its resources. On Direct3D 11, the
+    /// query creates a Direct3D 12 device on Unity's adapter and releases the
+    /// device afterwards. Read <see cref="OfferedVersions"/> once it is no
+    /// longer null.
+    /// </remarks>
+    public static void QueryVersions()
+    {
+        if (versionsQueued)
+            return;
+
+        using var query = new CommandBuffer { name = "FSR versions" };
+        query.IssuePluginEventAndData(EventFunction, (int)FsrNative.Event.QueryVersions, IntPtr.Zero);
+        Graphics.ExecuteCommandBuffer(query);
+        versionsQueued = true;
     }
 
     internal static IntPtr EventFunction
@@ -100,10 +177,12 @@ public sealed class FsrContext : IDisposable
         }
     }
 
-    /// <summary>Records the evaluation of one frame into a command buffer.</summary>
+    /// <summary>Records the evaluation of one frame into a command
+    /// buffer.</summary>
     /// <remarks>
-    /// The recorded commands hold this frame's inputs, so record them again every frame and execute them once. On
-    /// Direct3D 12 and Vulkan, Unity restores its own state afterwards.
+    /// The recorded commands hold this frame's inputs, so record them again
+    /// every frame and execute them once. On Direct3D 12 and Vulkan, Unity then
+    /// restores the state that it had set.
     /// </remarks>
     public void Evaluate(CommandBuffer target, in FsrFrame frame)
     {
@@ -131,7 +210,8 @@ public sealed class FsrContext : IDisposable
             Reset = frame.Reset ? 1u : 0u,
         };
 
-        // The render thread may still be working on earlier frames, so each frame gets a slot of its own.
+        // The render thread may still be working on earlier frames, so each
+        // frame gets a separate slot.
         IntPtr slot = FsrNative.RetooledFSR_SetFrame(native, frames++ % FsrNative.FrameSlots, nativeFrame);
         target.IssuePluginEventAndData(EventFunction, (int)FsrNative.Event.Evaluate, slot);
     }

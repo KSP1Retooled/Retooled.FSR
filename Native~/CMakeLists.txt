@@ -22,7 +22,7 @@ target_compile_definitions(RetooledFSR PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(RetooledFSR PRIVATE FsrCore)
 set_target_properties(RetooledFSR PROPERTIES OUTPUT_NAME Retooled.FSR.Native)
 
-# Runs the same code on its own device, without Unity. See test/Harness.cpp.
+# Runs the same code on a separate device, without Unity. See test/Harness.cpp.
 add_executable(FsrHarness test/Harness.cpp)
 target_compile_definitions(FsrHarness PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(FsrHarness PRIVATE FsrCore d3d11 d3d12 dxgi)

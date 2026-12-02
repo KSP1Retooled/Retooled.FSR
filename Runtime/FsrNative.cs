@@ -18,6 +18,7 @@ internal static class FsrNative
         Evaluate = 1,
         Destroy = 2,
         Collect = 3,
+        QueryVersions = 4,
     }
 
     /// <summary>Fsr.h's <c>Options</c>, field for field.</summary>
@@ -89,6 +90,13 @@ internal static class FsrNative
     /// there are. The names stay valid until the context is destroyed.</summary>
     [DllImport(Plugin)]
     internal static extern int RetooledFSR_GetVersions(IntPtr context, [Out] IntPtr[] names, int capacity);
+
+    /// <summary>Writes the versions that the API offers for Unity's device into
+    /// <paramref name="names"/>, up to <paramref name="capacity"/> of them.
+    /// Returns how many versions the API offers, or -1 if the query event
+    /// hasn't run yet.</summary>
+    [DllImport(Plugin)]
+    internal static extern int RetooledFSR_GetDeviceVersions([Out] IntPtr[] names, int capacity);
 
     /// <summary>Returns the slot that holds the frame, which is the data of that frame's evaluate event.</summary>
     [DllImport(Plugin)]

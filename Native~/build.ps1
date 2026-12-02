@@ -41,7 +41,8 @@ cmake --build $build
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 
 if ($Test) {
-    # The harness loads FSR from its own folder, so it runs from a folder that holds the SDK's DLLs.
+    # The harness loads FSR from the folder that holds the harness, so it runs
+    # from a folder that also holds the SDK's DLLs.
     $run = Join-Path $build 'harness'
     New-Item -ItemType Directory -Force $run | Out-Null
     Copy-Item (Join-Path $build 'FsrHarness.exe') $run -Force

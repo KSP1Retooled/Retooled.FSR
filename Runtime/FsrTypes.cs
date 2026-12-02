@@ -36,6 +36,14 @@ public enum FsrResult
     /// <summary>On Vulkan, Unity didn't give the plugin a texture's image or the command buffer to record into.</summary>
     ErrorVulkanAccess = 1003,
 
+    /// <summary>The FSR API crashed while it was creating the context. This
+    /// happens on some GPUs and drivers.</summary>
+    /// <remarks>
+    /// The plugin catches the crash, so the application keeps running. FSR
+    /// can't start again until the application restarts.
+    /// </remarks>
+    ErrorApiCrashed = 1004,
+
     /// <summary>The step has not happened yet.</summary>
     NotRun = int.MaxValue,
 }

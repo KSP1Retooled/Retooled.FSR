@@ -335,6 +335,21 @@ namespace
                 DXGI_FORMAT_R8G8B8A8_TYPELESS, read | D3D11_BIND_UNORDERED_ACCESS, zeros.data(), output)))
             return false;
 
+        // The plugin queries the versions on a separate device, before any
+        // upscaler or sidecar exists. The harness does the same here.
+        ID3D12Device* bare = fsr::Sidecar::CreateDevice(device.Get());
+        if (bare == nullptr)
+        {
+            std::printf("bare device: failed\n");
+            return false;
+        }
+        std::printf("before any upscaler, ");
+        PrintVersions(bare);
+        bool offered = !fsr::ListVersions(bare, fsr::GraphicsApi::Direct3D12).empty();
+        bare->Release();
+        if (!offered)
+            return false;
+
         std::unique_ptr<fsr::Sidecar> sidecar = fsr::Sidecar::Create(device.Get());
         std::printf("sidecar: %s\n", sidecar != nullptr ? "created" : "failed");
         if (sidecar == nullptr)

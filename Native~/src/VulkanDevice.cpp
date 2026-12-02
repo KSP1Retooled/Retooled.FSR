@@ -80,9 +80,11 @@ namespace vulkan_device
         return true;
     }
 
-    // Where a feature's VkBool32 is. Each feature has a place in the feature structure of the extension that added it.
-    // A feature that later became core also has a place in the structure for that core version. Features that have no
-    // structure of their own, such as descriptorIndexing, aren't listed.
+    // Where a feature's VkBool32 is. Each feature has a place in the feature
+    // structure of the extension that added it. A feature that later became
+    // core also has a place in the structure for that core version. Features
+    // that have no separate structure, such as descriptorIndexing, aren't
+    // listed.
     struct DeviceInfo::Field
     {
         const char* name;

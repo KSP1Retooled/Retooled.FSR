@@ -30,18 +30,23 @@ namespace vulkan_device
         std::vector<const char*> extensions;
     };
 
-    // Unity's device create info chains the feature structures of individual extensions that later became core, such
-    // as VkPhysicalDeviceShaderFloat16Int8Features. It doesn't chain VkPhysicalDeviceVulkan12Features, and Vulkan
-    // doesn't allow both kinds in one chain. So this class turns a feature on in its extension's own structure. It
-    // uses the structure for the feature's core version only if the chain already has that structure. Structures that
-    // are already in Unity's chain are changed in place, and missing ones are added.
+    // Unity's device create info chains the feature structures of individual
+    // extensions that later became core, such as
+    // VkPhysicalDeviceShaderFloat16Int8Features. It doesn't chain
+    // VkPhysicalDeviceVulkan12Features, and Vulkan doesn't allow both kinds in
+    // one chain. So this class turns a feature on in the structure of the
+    // extension that added it. It uses the structure for the feature's core
+    // version only if the chain already has that structure. Structures that are
+    // already in Unity's chain are changed in place, and missing ones are
+    // added.
     class DeviceInfo
     {
     public:
         struct Field;
 
-        // Pass the API version that the instance was created with. The device then uses the lower of that version and
-        // its own.
+        // Pass the API version that the instance was created with. The device
+        // then uses the lower of that version and the version that the physical
+        // device supports.
         DeviceInfo(const VkDeviceCreateInfo& info, VkInstance instance, uint32_t instanceVersion,
             VkPhysicalDevice physicalDevice, PFN_vkGetInstanceProcAddr getInstanceProcAddr);
 

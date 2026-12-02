@@ -19,6 +19,10 @@ namespace fsr
     constexpr int32_t ErrorSidecarFailed = 1002;
     // On Vulkan, Unity didn't give the plugin a texture's image or the command buffer to record into.
     constexpr int32_t ErrorVulkanAccess = 1003;
+    // The FSR API raised an exception, such as an access violation, while it
+    // was creating a context or answering a query. After that happens, the
+    // plugin doesn't call the API again.
+    constexpr int32_t ErrorApiCrashed = 1004;
 
     // The type is an FfxApiMsgType: 0 for an error, 1 for a warning.
     using LogFunction = void(int32_t type, const char* message);
@@ -117,7 +121,7 @@ namespace fsr
     // Messages from the FSR API go to this function, which may be called from any thread. Null drops them.
     void SetLog(LogFunction* log);
 
-    // Sends an error of this module's own to the log function.
+    // Sends an error from this module to the log function.
     void LogError(const char* message);
 
     // Creates an upscaler on an ID3D12Device or a VulkanDevice. The first call loads the loader DLL for the API from
@@ -126,13 +130,16 @@ namespace fsr
 
     Info Describe(void* upscaler);
 
-    // Every FSR version that the API offers for the device, in the API's order. Returns none if the API didn't load.
-    // Call it after Create, which loads the API, whether or not Create succeeded.
+    // Every FSR version that the API offers for the device, in the API's order.
+    // Returns none if the API didn't load. The first call loads the API, as
+    // Create does. An upscaler doesn't have to exist.
     std::vector<std::string> ListVersions(void* device, GraphicsApi api);
 
-    // Records the FSR passes into an ID3D12GraphicsCommandList or a VkCommandBuffer. FSR binds its own descriptors and
-    // pipeline, so the caller restores the command buffer's state afterwards. On Vulkan, also pass images: the color,
-    // depth, motion and output textures, in that order. On Direct3D 12, images isn't used.
+    // Records the FSR passes into an ID3D12GraphicsCommandList or a
+    // VkCommandBuffer. FSR binds its descriptors and pipeline, so the caller
+    // restores the command buffer's state afterwards. On Vulkan, also pass
+    // images: the color, depth, motion and output textures, in that order. On
+    // Direct3D 12, images isn't used.
     int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList, const VulkanImage* images = nullptr);
 
     // Releases the upscaler and its textures at once. The GPU must have finished every command list that Evaluate

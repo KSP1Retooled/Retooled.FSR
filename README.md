@@ -2,15 +2,19 @@
 
 AMD FSR upscaling and native anti-aliasing for Unity's built-in render pipeline on Windows x64.
 
-The package calls FSR through AMD's FSR API, from the FSR SDK 2.4.0. FSR records its work with the graphics API's
-own objects, which C# can't reach, so the package includes a small native plugin, `Retooled.FSR.Native.dll`, that Unity calls
+The package calls FSR through AMD's FSR API, from the FSR SDK 2.4.0. FSR records its work with objects of the graphics
+API, which C# can't reach, so the package includes a small native plugin, `Retooled.FSR.Native.dll`, that Unity calls
 on the render thread. The plugin loads AMD's `amd_fidelityfx_loader_dx12.dll`, or `amd_fidelityfx_loader_vk.dll` on
-Vulkan, from its own folder and makes every SDK call there. `FsrContext` is the C# side.
+Vulkan, from the plugin's folder and makes every SDK call there. `FsrContext` is the C# side.
 
 The FSR API picks the FSR version for the GPU. Recent AMD GPUs get FSR 4, which uses machine learning. Every other
 GPU gets FSR 3.1. `context.Status.Version` says which one is running, and `context.Versions` lists every
-version the API offers for the GPU. A newer AMD graphics driver can also replace the version in this package with its
-own.
+version the API offers for the GPU. A newer AMD graphics driver can also replace the version in this package with a
+version from the driver.
+
+To show the version before FSR runs, such as in a settings screen, call `FsrContext.QueryVersions()` and
+read `FsrContext.DefaultVersion` once `FsrContext.OfferedVersions` is no longer null. The query creates no context, so
+it allocates none of FSR's resources.
 
 ## Requirements
 
@@ -67,8 +71,8 @@ pass them yet.
 
 - The plugin asks Unity to move the input textures into the shader-resource state and the output into the
   unordered-access state. On Vulkan it asks for the matching image layouts. Unity then adds the barriers and keeps
-  tracking the states. FSR binds its own descriptors and pipeline, and Unity restores its own state after the plugin
-  event.
+  tracking the states. FSR binds its descriptors and pipeline, and Unity restores the state that it had set after the
+  plugin event.
 - FSR frees a context's textures as soon as the context is destroyed, even if the GPU is still running that
   context's last frames. So the plugin keeps a disposed context until those frames are done, and frees it then. On
   Direct3D 12 it learns that from Unity's frame fence, and on Vulkan from Unity's frame numbers.
@@ -78,10 +82,10 @@ pass them yet.
   fence. The Direct3D 12 queue waits for that fence, runs FSR and signals again. Unity's Direct3D 11 context waits
   for that signal on the GPU, then copies the result back. The CPU waits for neither device, but the copies cost
   some GPU time and four textures of video memory.
-- Unity 6000.7 ships its own, older `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` next to
-  the editor and player executables. AMD's loader looks next to the executable before it looks in its own folder,
+- Unity 6000.7 ships older copies of `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` next to
+  the editor and player executables. AMD's loader looks next to the executable before it looks in the loader's folder,
   so it would pair this package's loader with Unity's upscaler. The plugin loads this package's upscaler DLL first,
-  and the loader then uses that one. If Unity's own FSR support has already loaded its upscaler DLL, the loader uses
+  and the loader then uses that one. If Unity's built-in FSR support has already loaded its upscaler DLL, the loader uses
   Unity's.
 
 ## Debugging
@@ -110,7 +114,7 @@ Native~/build.ps1 -Test
 The script copies `Retooled.FSR.Native.dll` into `Plugins/x86_64`. Close the Unity editor first if it has loaded the plugin,
 because it keeps the DLL open.
 
-`-Test` also runs `FsrHarness.exe`, which evaluates FSR at native resolution on a device of its own, without Unity:
+`-Test` also runs `FsrHarness.exe`, which evaluates FSR at native resolution on a separate device, without Unity:
 once on Direct3D 12, and once on Direct3D 11 through the second device.
 
 ## Licenses
