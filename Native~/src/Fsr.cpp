@@ -94,10 +94,12 @@ namespace
         return function != nullptr;
     }
 
-    // The loader DLL first uses an upscaler DLL that is already loaded. Then it looks next to the application's
-    // executable, and only then in its own folder. Unity ships an older Direct3D 12 upscaler DLL next to its
-    // executables. So this function loads the upscaler in this module's folder first. The loader then finds it by
-    // name, and the loader and upscaler versions match.
+    // The loader DLL first uses an upscaler DLL that is already loaded. Then it
+    // looks next to the application's executable, and only then in the folder
+    // that holds the loader. Unity ships an older Direct3D 12 upscaler DLL next
+    // to its executables. So this function loads the upscaler in this module's
+    // folder first. The loader then finds it by name, and the loader and
+    // upscaler versions match.
     void Load(Library& library, const wchar_t* suffix)
     {
         std::wstring directory = ModuleDirectory();

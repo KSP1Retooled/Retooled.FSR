@@ -106,8 +106,9 @@ namespace
     // Used on the render thread only.
     std::vector<Retired> retired;
 
-    // On Direct3D 11, FSR runs on a Direct3D 12 device of its own. It is set up with the first context, so that a game
-    // that never uses FSR never creates the device. Used on the render thread only.
+    // On Direct3D 11, FSR runs on a separate Direct3D 12 device. It is set up
+    // with the first context, so that a game that never uses FSR never creates
+    // the device. Used on the render thread only.
     std::unique_ptr<fsr::Sidecar> sidecar;
     bool sidecarTried;
 
@@ -118,7 +119,8 @@ namespace
     std::vector<std::string> deviceVersions;
     bool deviceVersionsDone;
 
-    // The FSR API may call this from its own threads. Unity's log accepts messages from any thread.
+    // The FSR API may call this from threads that it starts. Unity's log
+    // accepts messages from any thread.
     void OnLog(int32_t type, const char* message)
     {
         bool error = type == 0;
@@ -198,8 +200,9 @@ namespace
         vulkanDevice.getDeviceProcAddr = reinterpret_cast<void*>(
             instance.getInstanceProcAddr(instance.instance, "vkGetDeviceProcAddr"));
 
-        // FSR runs compute shaders, which can't run inside a render pass. It also binds its own pipeline and
-        // descriptors, so Unity has to restore its own state afterwards.
+        // FSR runs compute shaders, which can't run inside a render pass. It
+        // also binds its pipeline and descriptors, so Unity has to restore the
+        // state that it had set.
         UnityVulkanPluginEventConfig config{};
         config.renderPassPrecondition = kUnityVulkanRenderPass_EnsureOutside;
         config.graphicsQueueAccess = kUnityVulkanGraphicsQueueAccess_DontCare;

@@ -121,7 +121,7 @@ namespace fsr
     // Messages from the FSR API go to this function, which may be called from any thread. Null drops them.
     void SetLog(LogFunction* log);
 
-    // Sends an error of this module's own to the log function.
+    // Sends an error from this module to the log function.
     void LogError(const char* message);
 
     // Creates an upscaler on an ID3D12Device or a VulkanDevice. The first call loads the loader DLL for the API from
@@ -135,9 +135,11 @@ namespace fsr
     // Create does. An upscaler doesn't have to exist.
     std::vector<std::string> ListVersions(void* device, GraphicsApi api);
 
-    // Records the FSR passes into an ID3D12GraphicsCommandList or a VkCommandBuffer. FSR binds its own descriptors and
-    // pipeline, so the caller restores the command buffer's state afterwards. On Vulkan, also pass images: the color,
-    // depth, motion and output textures, in that order. On Direct3D 12, images isn't used.
+    // Records the FSR passes into an ID3D12GraphicsCommandList or a
+    // VkCommandBuffer. FSR binds its descriptors and pipeline, so the caller
+    // restores the command buffer's state afterwards. On Vulkan, also pass
+    // images: the color, depth, motion and output textures, in that order. On
+    // Direct3D 12, images isn't used.
     int32_t Evaluate(void* upscaler, const Frame& frame, void* commandList, const VulkanImage* images = nullptr);
 
     // Releases the upscaler and its textures at once. The GPU must have finished every command list that Evaluate

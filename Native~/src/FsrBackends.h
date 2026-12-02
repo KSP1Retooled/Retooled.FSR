@@ -4,8 +4,9 @@
 #include "api/include/ffx_api.h"
 #include "api/include/ffx_api_types.h"
 
-// The parts of the FSR API that differ between Direct3D 12 and Vulkan. AMD's headers for the two APIs declare types
-// that conflict, so the code for each API is in a file of its own.
+// The parts of the FSR API that differ between Direct3D 12 and Vulkan. AMD's
+// headers for the two APIs declare types that conflict, so the code for each
+// API is in a separate file.
 namespace fsr::backends
 {
     // Adds the backend's description to the end of a chain of descriptions, then calls create with the chain. first is

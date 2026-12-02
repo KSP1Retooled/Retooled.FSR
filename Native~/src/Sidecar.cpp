@@ -21,8 +21,10 @@ namespace
     const D3D12_RESOURCE_STATES Read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     const D3D12_RESOURCE_STATES Write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
-    // Unity creates its render textures typeless so that it can view them in more than one format. FSR views its
-    // textures in their own format, so the shared textures take the typed format that a shader reads.
+    // Unity creates its render textures typeless so that it can view them in
+    // more than one format. FSR views each texture in the format that the
+    // texture was created with, so the shared textures take the typed format
+    // that a shader reads.
     DXGI_FORMAT Typed(DXGI_FORMAT format)
     {
         switch (format)
