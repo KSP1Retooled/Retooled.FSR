@@ -28,6 +28,43 @@ namespace
     std::atomic<Library*> current{nullptr};
     std::atomic<fsr::LogFunction*> logFunction{nullptr};
 
+    // On some GPUs and drivers, the FSR API crashes inside AMD's DLL while it
+    // creates a context. The functions below catch that crash and return a
+    // failed result instead. After a crash, the plugin doesn't call the API
+    // again, because the API's state is unknown.
+    std::atomic<bool> apiCrashed{false};
+
+    // Each of these functions takes the same arguments as the API function that
+    // it calls, so the backends can call it instead of the API function. A
+    // function that uses __try can't hold objects that need unwinding, so these
+    // functions do nothing else.
+    ffxReturnCode_t GuardedCreateContext(
+        ffxContext* context, ffxCreateContextDescHeader* desc, const ffxAllocationCallbacks* memCb)
+    {
+        __try
+        {
+            return current.load()->CreateContext(context, desc, memCb);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            apiCrashed = true;
+            return fsr::ErrorApiCrashed;
+        }
+    }
+
+    ffxReturnCode_t GuardedQuery(ffxContext* context, ffxQueryDescHeader* desc)
+    {
+        __try
+        {
+            return current.load()->Query(context, desc);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            apiCrashed = true;
+            return fsr::ErrorApiCrashed;
+        }
+    }
+
     std::wstring ModuleDirectory()
     {
         HMODULE self = nullptr;
@@ -123,6 +160,8 @@ namespace fsr
         Library& library = LoadLibraryFor(api);
         if (!library.loaded)
             return ErrorLibraryMissing;
+        if (apiCrashed)
+            return ErrorApiCrashed;
         current = &library;
 
         // Tells the upscaler DLL, or a newer one in the graphics driver, which version of the API these structures
@@ -144,13 +183,15 @@ namespace fsr
         if (api == GraphicsApi::Vulkan)
         {
             const auto& vulkan = *static_cast<const VulkanDevice*>(device);
-            result = backends::CreateVulkan(library.CreateContext, &context, &create.header, &version.header, vulkan);
+            result = backends::CreateVulkan(GuardedCreateContext, &context, &create.header, &version.header, vulkan);
         }
         else
         {
-            result = backends::CreateD3D12(library.CreateContext, &context, &create.header, &version.header, device);
+            result = backends::CreateD3D12(GuardedCreateContext, &context, &create.header, &version.header, device);
         }
 
+        if (result == ErrorApiCrashed)
+            LogError("the FSR API crashed while creating a context, so FSR is off until the game restarts");
         if (result == FFX_API_RETURN_OK)
             *upscaler = context;
         return static_cast<int32_t>(result);
@@ -180,15 +221,16 @@ namespace fsr
     std::vector<std::string> ListVersions(void* device, GraphicsApi api)
     {
         Library& library = LoadLibraryFor(api);
-        if (!library.loaded)
+        if (!library.loaded || apiCrashed)
             return {};
+        current = &library;
 
         // The query's device is an ID3D12Device, or a VkDeviceContext on Vulkan.
         auto run = [&](ffxQueryDescGetVersions& query) {
             if (api == GraphicsApi::Vulkan)
-                return backends::QueryVersionsVulkan(library.Query, query, *static_cast<const VulkanDevice*>(device));
+                return backends::QueryVersionsVulkan(GuardedQuery, query, *static_cast<const VulkanDevice*>(device));
             query.device = device;
-            return library.Query(nullptr, &query.header);
+            return GuardedQuery(nullptr, &query.header);
         };
 
         ffxQueryDescGetVersions query{};

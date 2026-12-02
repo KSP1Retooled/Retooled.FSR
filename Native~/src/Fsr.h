@@ -19,6 +19,10 @@ namespace fsr
     constexpr int32_t ErrorSidecarFailed = 1002;
     // On Vulkan, Unity didn't give the plugin a texture's image or the command buffer to record into.
     constexpr int32_t ErrorVulkanAccess = 1003;
+    // The FSR API raised an exception, such as an access violation, while it
+    // was creating a context or answering a query. After that happens, the
+    // plugin doesn't call the API again.
+    constexpr int32_t ErrorApiCrashed = 1004;
 
     // The type is an FfxApiMsgType: 0 for an error, 1 for a warning.
     using LogFunction = void(int32_t type, const char* message);
