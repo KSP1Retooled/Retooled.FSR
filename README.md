@@ -88,6 +88,24 @@ pass them yet.
   and the loader then uses that one. If Unity's built-in FSR support has already loaded its upscaler DLL, the loader uses
   Unity's.
 
+## Frame generation
+
+`Retooled.FrameGeneration.Native.dll` adds AMD FSR frame generation 3.1.6 to Windows x64 players on Direct3D 12 and
+Vulkan. It inserts one interpolated frame between two rendered frames, through AMD's frame-generation swapchain in its
+compatibility mode: the game captures its 3D image before the UI, and AMD's swapchain keeps the UI of the presented
+frame. AMD's effects, `amd_fidelityfx_framegeneration_dx12.dll` and `amd_fidelityfx_framegeneration_vk.dll`, come from
+the SDK's `signedbin` folder like the other AMD DLLs.
+
+- The swapchain has to be replaced as Unity creates it, so the plugin loads at startup and reads its setting before any
+  managed code runs: `FRAME_GENERATION_MODE = 1` at the top level of `settings.cfg` next to the player executable.
+  `-retooled-fg=on`, `-retooled-fg=proxy` (AMD's swapchain without interpolation) or `-retooled-fg=off` on the command
+  line overrides the file. A changed setting takes effect at the next start.
+- The editor doesn't load the plugin.
+- The game calls the plugin's C exports (`FgGetAbiVersion`, `FgGetStartupSelection`, `FgGetAvailability`,
+  `FgCanCapture`, `FgQueueFrame`, `FgGetPrepareCallback`) and passes each frame's color, depth, motion vectors and
+  camera in `Native~/src/FrameData.h`. `FgGetAbiVersion` changes whenever that layout does.
+- `-retooled-fg-trace=<path>` writes a CSV of presented and interpolated frames.
+
 ## Debugging
 
 - The FSR API's errors and warnings go to the Unity log with an `[FSR]` prefix. `FsrContext.LogLevel` sets which.
@@ -98,7 +116,7 @@ pass them yet.
 
 ## Building the plugin
 
-Needs CMake, Ninja, LLVM's `clang-cl`, the Windows SDK and the Vulkan SDK's headers. The plugin needs five headers
+Needs CMake, Ninja, LLVM's `clang-cl`, the Windows SDK and the Vulkan SDK's headers. The plugins need these headers
 from the SDK's `Kits/FidelityFX` folder, at the same paths under `Native~/fidelityfx`:
 
 - `api/include/ffx_api.h`
@@ -106,21 +124,25 @@ from the SDK's `Kits/FidelityFX` folder, at the same paths under `Native~/fideli
 - `api/include/dx12/ffx_api_dx12.h`
 - `api/include/vk/ffx_api_vk.h`
 - `upscalers/include/ffx_upscale.h`
+- `framegeneration/include/ffx_framegeneration.h`
+- `framegeneration/include/ffx_framegeneration_api_types.h`
+- `framegeneration/include/dx12/ffx_api_framegeneration_dx12.h`
+- `framegeneration/include/vk/ffx_api_framegeneration_vk.h`
 
 ```powershell
 Native~/build.ps1 -Test
 ```
 
-The script copies `Retooled.FSR.Native.dll` into `Plugins/x86_64`. Close the Unity editor first if it has loaded the plugin,
-because it keeps the DLL open.
+The script copies `Retooled.FSR.Native.dll` and `Retooled.FrameGeneration.Native.dll` into `Plugins/x86_64`. Close
+the Unity editor first if it has loaded the FSR plugin, because it keeps the DLL open.
 
 `-Test` also runs `FsrHarness.exe`, which evaluates FSR at native resolution on a separate device, without Unity:
 once on Direct3D 12, and once on Direct3D 11 through the second device.
 
 ## Licenses
 
-- The `amd_fidelityfx_loader` and `amd_fidelityfx_upscaler` DLLs in `Plugins/x86_64`, for Direct3D 12 and Vulkan,
-  are AMD's signed builds from the SDK's `Kits/FidelityFX/signedbin` folder. They and the headers in
+- The `amd_fidelityfx_loader`, `amd_fidelityfx_upscaler` and `amd_fidelityfx_framegeneration` DLLs in
+  `Plugins/x86_64`, for Direct3D 12 and Vulkan, are AMD's signed builds from the SDK's `Kits/FidelityFX/signedbin` folder. They and the headers in
   `Native~/fidelityfx` are under the MIT license in `Native~/fidelityfx/license.md`. AMD requires applications to call the FSR API through its
   signed DLLs.
 - The headers in `Native~/unity` are Unity's, under the Unity Companion License in `Native~/unity/LICENSE.md`.

@@ -22,6 +22,13 @@ target_compile_definitions(RetooledFSR PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(RetooledFSR PRIVATE FsrCore)
 set_target_properties(RetooledFSR PROPERTIES OUTPUT_NAME Retooled.FSR.Native)
 
+# Frame generation is a plugin of its own: it has to replace Unity's swapchain, so it loads before the graphics device
+# exists, and it loads AMD's frame-generation DLLs only when the player's settings turn it on.
+add_library(RetooledFrameGeneration SHARED src/FrameGeneration.cpp src/FrameGenerationD3D12.cpp)
+target_include_directories(RetooledFrameGeneration PRIVATE src unity fidelityfx ${Vulkan_INCLUDE_DIR})
+target_link_libraries(RetooledFrameGeneration PRIVATE shell32 dxguid)
+set_target_properties(RetooledFrameGeneration PROPERTIES OUTPUT_NAME Retooled.FrameGeneration.Native)
+
 # Runs the same code on a separate device, without Unity. See test/Harness.cpp.
 add_executable(FsrHarness test/Harness.cpp)
 target_compile_definitions(FsrHarness PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
