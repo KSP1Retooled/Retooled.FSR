@@ -40,7 +40,9 @@ jobs:
             Native~/unity
             Native~/fidelityfx
             Native~/build.ps1
-          binaries: Plugins/x86_64/Retooled.FSR.Native.dll
+          binaries: |
+            Plugins/x86_64/Retooled.FSR.Native.dll
+            Plugins/x86_64/Retooled.FrameGeneration.Native.dll
 
       - id: pack
         uses: KSP1Retooled/upm/pack@main
@@ -48,10 +50,20 @@ jobs:
           expect: |
             Plugins/x86_64/Retooled.FSR.Native.dll
             Plugins/x86_64/Retooled.FSR.Native.dll.meta
+            Plugins/x86_64/Retooled.FrameGeneration.Native.dll
+            Plugins/x86_64/Retooled.FrameGeneration.Native.dll.meta
             Plugins/x86_64/amd_fidelityfx_loader_dx12.dll
             Plugins/x86_64/amd_fidelityfx_loader_dx12.dll.meta
             Plugins/x86_64/amd_fidelityfx_upscaler_dx12.dll
             Plugins/x86_64/amd_fidelityfx_upscaler_dx12.dll.meta
+            Plugins/x86_64/amd_fidelityfx_loader_vk.dll
+            Plugins/x86_64/amd_fidelityfx_loader_vk.dll.meta
+            Plugins/x86_64/amd_fidelityfx_upscaler_vk.dll
+            Plugins/x86_64/amd_fidelityfx_upscaler_vk.dll.meta
+            Plugins/x86_64/amd_fidelityfx_framegeneration_dx12.dll
+            Plugins/x86_64/amd_fidelityfx_framegeneration_dx12.dll.meta
+            Plugins/x86_64/amd_fidelityfx_framegeneration_vk.dll
+            Plugins/x86_64/amd_fidelityfx_framegeneration_vk.dll.meta
             Native~/fidelityfx/license.md
 
       - uses: actions/upload-artifact@v7
