@@ -33,7 +33,6 @@ namespace
     using namespace retooled::fg;
 
     enum class Mode { Off, Proxy, On };
-    constexpr VkFormat SceneFormat = VK_FORMAT_R8G8B8A8_UNORM;
     constexpr size_t MaxImages = 6;
     constexpr size_t CaptureSlots = 3;
     constexpr uint32_t InterceptPriority = 2;
@@ -105,6 +104,8 @@ namespace
         VkSurfaceKHR surface;
         VkExtent2D extent;
         VkFormat format;
+        VkColorSpaceKHR colorSpace;
+        VkFormat hudlessFormat;
         uint32_t imageCount;
         ffxContext context;
         ffxContext effect;
@@ -577,12 +578,42 @@ namespace
         return submit(queue, count, infos, fence);
     }
 
+    // The game encodes its 3D image for the display before it hands it over, so the image has the backbuffer's
+    // encoding: 8-bit sRGB, 10-bit PQ (HDR10) or linear half floats (scRGB). AMD finds the UI by comparing the two.
+    VkFormat HudlessFormat(VkFormat backBuffer)
+    {
+        switch (backBuffer)
+        {
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+            case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+                return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+            case VK_FORMAT_R16G16B16A16_SFLOAT:
+                return VK_FORMAT_R16G16B16A16_SFLOAT;
+            default:
+                return VK_FORMAT_R8G8B8A8_UNORM;
+        }
+    }
+
+    bool IsPresentable(VkFormat format, VkColorSpaceKHR colorSpace)
+    {
+        switch (colorSpace)
+        {
+            case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR:
+                return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM;
+            case VK_COLOR_SPACE_HDR10_ST2084_EXT:
+                return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+            case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT:
+                return format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            default:
+                return false;
+        }
+    }
+
     bool SupportsSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR& info)
     {
         if (device != fgDevice || !device || info.flags || info.imageExtent.width == 0 || info.imageExtent.height == 0
             || info.imageArrayLayers != 1 || info.minImageCount == 0 || info.minImageCount > MaxImages
-            || info.imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info.imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
-            || (info.imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info.imageFormat != VK_FORMAT_R8G8B8A8_UNORM))
+            || info.imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || !IsPresentable(info.imageFormat, info.imageColorSpace))
             return false;
 
         for (auto* entry = static_cast<const VkBaseInStructure*>(info.pNext); entry; entry = entry->pNext)
@@ -635,10 +666,12 @@ namespace
         abi.version = FFX_FRAMEGENERATION_VERSION;
         ffxCreateContextDescFrameGenerationHudless hudless{};
         hudless.header = { FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS, &abi.header };
-        hudless.hudlessBackBufferFormat = ffxApiGetSurfaceFormatVK(SceneFormat);
+        hudless.hudlessBackBufferFormat = ffxApiGetSurfaceFormatVK(proxy.hudlessFormat);
         ffxCreateContextDescFrameGeneration effect{};
         effect.header = { FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &hudless.header };
         effect.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE;
+        if (proxy.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            effect.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
         effect.displaySize = { proxy.extent.width, proxy.extent.height };
         effect.maxRenderSize = effect.displaySize;
         effect.backBufferFormat = ffxApiGetSurfaceFormatVK(proxy.format);
@@ -658,6 +691,8 @@ namespace
     {
         proxy.extent = info.imageExtent;
         proxy.format = info.imageFormat;
+        proxy.colorSpace = info.imageColorSpace;
+        proxy.hudlessFormat = HudlessFormat(info.imageFormat);
         proxy.imageCount = info.minImageCount;
         proxy.acquired.fill(0);
         proxy.lastPrepared = 0;
@@ -861,7 +896,7 @@ namespace
             // In-place resize retains acquire and present counters and the image count. Replace the proxy after an
             // abandoned acquire or a layout change so Unity and AMD agree on which images belong to the new chain.
             const bool replaceProxy = sameSurface && (HasAcquiredImage() || info->imageFormat != proxy.format
-                || info->minImageCount != proxy.imageCount);
+                || info->imageColorSpace != proxy.colorSpace || info->minImageCount != proxy.imageCount);
             if (replaceProxy)
             {
                 Trace("proxy_recreate_abandoned_acquire", proxyIdentity, 0, proxy.acquisition);
@@ -1024,7 +1059,7 @@ namespace
         const VkDevice device = proxy.device;
         VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = SceneFormat;
+        image.format = proxy.hudlessFormat;
         image.extent = { proxy.extent.width, proxy.extent.height, 1 };
         image.mipLevels = 1;
         image.arrayLayers = 1;
@@ -1106,7 +1141,7 @@ namespace
         barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 0, nullptr, 0, nullptr, 1, &transition);
         capture.ready = true;
-        return ShaderResource(capture.image, SceneFormat, source.extent,
+        return ShaderResource(capture.image, proxy.hudlessFormat, source.extent,
             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     }
 
@@ -1145,7 +1180,7 @@ namespace
         constexpr auto shaderStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         constexpr auto shaderRead = VK_ACCESS_SHADER_READ_BIT;
         constexpr auto sampled = VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (!GetInputImage(frame.color, SceneFormat, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        if (!GetInputImage(frame.color, proxy.hudlessFormat, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, proxy.extent, color)
             || !GetInputImage(frame.depth, VK_FORMAT_R32_SFLOAT, shaderLayout, shaderStage, shaderRead, sampled,
                 renderExtent, depth)

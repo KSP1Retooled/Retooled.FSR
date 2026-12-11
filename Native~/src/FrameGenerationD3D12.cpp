@@ -99,9 +99,45 @@ namespace retooled::fg::d3d12
             return ((iid == __uuidof(T)) || ...);
         }
 
-        bool IsSdr(DXGI_FORMAT format)
+        // 8-bit sRGB, 10-bit HDR10 or half-float scRGB, the backbuffers AMD's swapchain presents.
+        bool IsPresentable(DXGI_FORMAT format)
         {
-            return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM;
+            return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM
+                || format == DXGI_FORMAT_R10G10B10A2_UNORM || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
+
+        // The colour space a backbuffer of this format is presented in.
+        DXGI_COLOR_SPACE_TYPE ColorSpaceOf(DXGI_FORMAT format)
+        {
+            switch (format)
+            {
+                case DXGI_FORMAT_R10G10B10A2_UNORM:
+                    return DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                case DXGI_FORMAT_R16G16B16A16_FLOAT:
+                    return DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+                default:
+                    return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+            }
+        }
+
+        // The game encodes its 3D image for the display before it hands it over, so the image has the backbuffer's
+        // encoding. AMD finds the UI by comparing the two.
+        DXGI_FORMAT HudlessFormat(DXGI_FORMAT backBuffer)
+        {
+            return backBuffer == DXGI_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : backBuffer;
+        }
+
+        DXGI_FORMAT TypelessFormat(DXGI_FORMAT format)
+        {
+            switch (format)
+            {
+                case DXGI_FORMAT_R10G10B10A2_UNORM:
+                    return DXGI_FORMAT_R10G10B10A2_TYPELESS;
+                case DXGI_FORMAT_R16G16B16A16_FLOAT:
+                    return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+                default:
+                    return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+            }
         }
 
         class SwapChain final : public IDXGISwapChain4
@@ -202,10 +238,10 @@ namespace retooled::fg::d3d12
             {
                 std::lock_guard lock(mutex);
                 const HRESULT result = inner->SetColorSpace1(signal);
-                if (SUCCEEDED(result) && sdr != (signal == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709))
+                if (SUCCEEDED(result) && signal != colorSpace)
                 {
                     Drain();
-                    sdr = signal == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+                    colorSpace = signal;
                     SetupEffect();
                 }
                 return result;
@@ -229,7 +265,7 @@ namespace retooled::fg::d3d12
                 auto* motion = static_cast<ID3D12Resource*>(frame.motion);
                 const auto colorDesc = color->GetDesc();
                 if (colorDesc.Width != width || colorDesc.Height != height || colorDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
-                    || (colorDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && colorDesc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS)
+                    || (colorDesc.Format != hudlessFormat && colorDesc.Format != TypelessFormat(hudlessFormat))
                     || !Matches(depth, frame.renderWidth, frame.renderHeight, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS)
                     || !Matches(motion, frame.renderWidth, frame.renderHeight, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS)
                     || frame.renderWidth > width || frame.renderHeight > height)
@@ -342,7 +378,8 @@ namespace retooled::fg::d3d12
             int64_t lastQpc{};
             int width{};
             int height{};
-            bool sdr{ true };
+            DXGI_COLOR_SPACE_TYPE colorSpace{ DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 };
+            DXGI_FORMAT hudlessFormat{ DXGI_FORMAT_R8G8B8A8_UNORM };
             bool enabled{};
             bool failed{};
             bool reportedGeneration{};
@@ -361,7 +398,7 @@ namespace retooled::fg::d3d12
                 heap.Type = D3D12_HEAP_TYPE_DEFAULT;
                 heap.CreationNodeMask = 1;
                 heap.VisibleNodeMask = 1;
-                desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                desc.Format = hudlessFormat;
                 desc.Flags = D3D12_RESOURCE_FLAG_NONE;
                 return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, ShaderRead,
                     nullptr, IID_PPV_ARGS(slot.GetAddressOf())));
@@ -369,8 +406,11 @@ namespace retooled::fg::d3d12
 
             void SetupEffect()
             {
+                // Unity resizes the buffers to an HDR format before it sets their colour space, so the effect waits
+                // until both agree.
                 DXGI_SWAP_CHAIN_DESC1 desc{};
-                if (!sdr || FAILED(inner->GetDesc1(&desc)) || !desc.Width || !desc.Height || !IsSdr(desc.Format))
+                if (FAILED(inner->GetDesc1(&desc)) || !desc.Width || !desc.Height || !IsPresentable(desc.Format)
+                    || ColorSpaceOf(desc.Format) != colorSpace)
                 {
                     availability = Availability::PresentationUnavailable;
                     return;
@@ -388,11 +428,14 @@ namespace retooled::fg::d3d12
                 ffxCreateBackendDX12Desc backend{ { FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, &select.header }, device.Get() };
                 ffxCreateContextDescFrameGenerationVersion abi{
                     { FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION, &backend.header }, FFX_FRAMEGENERATION_VERSION };
+                const DXGI_FORMAT hudlessBuffer = HudlessFormat(desc.Format);
                 ffxCreateContextDescFrameGenerationHudless hudless{ { FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS, &abi.header },
-                    FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM };
+                    ffxApiGetSurfaceFormatDX12(hudlessBuffer) };
                 ffxCreateContextDescFrameGeneration create{};
                 create.header = { FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &hudless.header };
                 create.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE;
+                if (colorSpace != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)
+                    create.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
                 create.displaySize = { desc.Width, desc.Height };
                 create.maxRenderSize = create.displaySize;
                 create.backBufferFormat = ffxApiGetSurfaceFormatDX12(desc.Format);
@@ -415,6 +458,7 @@ namespace retooled::fg::d3d12
                 effect = std::move(resources);
                 width = static_cast<int>(desc.Width);
                 height = static_cast<int>(desc.Height);
+                hudlessFormat = hudlessBuffer;
                 failed = false;
                 captureReady = true;
                 availability = Availability::Ready;
@@ -615,7 +659,7 @@ namespace retooled::fg::d3d12
 
             HRESULT STDMETHODCALLTYPE CreateSwapChain(IUnknown* device, DXGI_SWAP_CHAIN_DESC* input, IDXGISwapChain** out) override
             {
-                if (input && IsSdr(input->BufferDesc.Format) && SupportsWindow(input->OutputWindow, input->SwapEffect, input->SampleDesc.Count))
+                if (input && IsPresentable(input->BufferDesc.Format) && SupportsWindow(input->OutputWindow, input->SwapEffect, input->SampleDesc.Count))
                 {
                     DXGI_SWAP_CHAIN_DESC copy = *input;
                     ffxCreateContextDescFrameGenerationSwapChainNewDX12 desc{};
@@ -629,7 +673,7 @@ namespace retooled::fg::d3d12
             HRESULT STDMETHODCALLTYPE CreateSwapChainForHwnd(IUnknown* device, HWND window, const DXGI_SWAP_CHAIN_DESC1* input,
                 const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* restrictOutput, IDXGISwapChain1** out) override
             {
-                if (input && !restrictOutput && !input->Stereo && IsSdr(input->Format)
+                if (input && !restrictOutput && !input->Stereo && IsPresentable(input->Format)
                     && SupportsWindow(window, input->SwapEffect, input->SampleDesc.Count))
                 {
                     DXGI_SWAP_CHAIN_DESC1 copy = *input;
