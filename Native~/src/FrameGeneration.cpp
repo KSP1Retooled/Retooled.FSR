@@ -361,8 +361,8 @@ namespace
         return result;
     }
 
-    // The checks the device has to pass before CreateDevice can give AMD's swapchain its own queues. Unity's queue
-    // request isn't known when it enumerates extensions, so that check assumes Unity takes one graphics queue.
+    // Whether the GPU has what AMD's frame generation needs: Vulkan 1.2, timeline semaphores and storage images
+    // without a declared format.
     bool SupportsFrameGeneration(VkPhysicalDevice physical)
     {
         if (instanceVersion < VK_API_VERSION_1_2)
@@ -389,6 +389,7 @@ namespace
             && available.features.shaderStorageImageWriteWithoutFormat;
     }
 
+    // Whether a presentable graphics queue family has two queues left for AMD's swapchain after Unity takes one.
     bool HasSpareGraphicsQueues(VkPhysicalDevice physical)
     {
         auto queueProperties = FromInstance<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
