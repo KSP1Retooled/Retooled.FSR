@@ -237,7 +237,8 @@ namespace
                     mode = Mode::Proxy;
                 else
                     mode = Mode::Off;
-                presentCompatibilityProfile = mode != Mode::Off || arg == L"-retooled-fg=off";
+                // Off leaves Unity's Vulkan device and presentation alone, the same as an unset setting.
+                presentCompatibilityProfile = mode != Mode::Off;
             }
             else if (arg == L"-retooled-fg-trace")
             {
@@ -360,6 +361,57 @@ namespace
         return result;
     }
 
+    // The checks the device has to pass before CreateDevice can give AMD's swapchain its own queues. Unity's queue
+    // request isn't known when it enumerates extensions, so that check assumes Unity takes one graphics queue.
+    bool SupportsFrameGeneration(VkPhysicalDevice physical)
+    {
+        if (instanceVersion < VK_API_VERSION_1_2)
+            return false;
+
+        auto getProperties = FromInstance<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
+        auto getFeatures = FromInstance<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2");
+        auto formatProperties = FromInstance<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
+        if (!getProperties || !getFeatures || !formatProperties)
+            return false;
+
+        VkPhysicalDeviceProperties adapter{};
+        getProperties(physical, &adapter);
+        if (adapter.apiVersion < VK_API_VERSION_1_2)
+            return false;
+
+        VkFormatProperties format{};
+        formatProperties(physical, VK_FORMAT_R16G16B16A16_UNORM, &format);
+        VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+        VkPhysicalDeviceFeatures2 available{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline };
+        getFeatures(physical, &available);
+        return (format.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && timeline.timelineSemaphore
+            && available.features.shaderStorageImageExtendedFormats && available.features.shaderStorageImageReadWithoutFormat
+            && available.features.shaderStorageImageWriteWithoutFormat;
+    }
+
+    bool HasSpareGraphicsQueues(VkPhysicalDevice physical)
+    {
+        auto queueProperties = FromInstance<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            "vkGetPhysicalDeviceQueueFamilyProperties");
+        auto win32Present = FromInstance<PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR>(
+            "vkGetPhysicalDeviceWin32PresentationSupportKHR");
+        if (!queueProperties || !win32Present)
+            return false;
+
+        uint32_t familyCount = 0;
+        queueProperties(physical, &familyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        queueProperties(physical, &familyCount, families.data());
+        constexpr auto graphicsCompute = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+        for (uint32_t family = 0; family < familyCount; ++family)
+        {
+            if ((families[family].queueFlags & graphicsCompute) == graphicsCompute && families[family].queueCount >= 3
+                && win32Present(physical, family))
+                return true;
+        }
+        return false;
+    }
+
     bool IsSdkIncompatiblePresentExtension(const char* name)
     {
         constexpr const char* names[] = {
@@ -381,8 +433,12 @@ namespace
         if (layer)
             return enumerate(physical, layer, count, output);
 
-        // The AMD 3.1.7 proxy has no present ID or wait-by-ID API. Negotiate these optional extensions before
-        // Unity sets device capabilities so its render loop never relies on IDs that AMD cannot propagate.
+        // AMD's swapchain has no present ID or wait-by-ID API. Hide these optional extensions before Unity sets its
+        // device capabilities, so its render loop never relies on IDs that AMD can't pass on. A device that can't
+        // host AMD's swapchain keeps them, because CreateDevice gives it conventional presentation anyway.
+        if (!api.create || !SupportsFrameGeneration(physical) || !HasSpareGraphicsQueues(physical))
+            return enumerate(physical, layer, count, output);
+
         std::vector<VkExtensionProperties> extensions;
         VkResult result = VK_INCOMPLETE;
         for (int attempt = 0; attempt < 3 && result == VK_INCOMPLETE; ++attempt)
@@ -410,7 +466,7 @@ namespace
         if (removed && !reportedExtensionNegotiation.exchange(true))
         {
             Trace("vulkan_present_extensions_negotiated", VK_NULL_HANDLE, 0, removed);
-            Log("[FrameGeneration] Vulkan presentation IDs and present timing are disabled for the A/B launch profile");
+            Log("[FrameGeneration] Vulkan presentation IDs and present timing are disabled for frame generation");
         }
 
         const auto total = static_cast<uint32_t>(extensions.size());
@@ -429,17 +485,11 @@ namespace
             return create(physical, info, allocator, output);
 
         availability = Availability::DeviceUnsupported;
-        if (instanceVersion < VK_API_VERSION_1_2)
-            return create(physical, info, allocator, output);
-
-        auto getProperties = FromInstance<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
         auto queueProperties = FromInstance<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
             "vkGetPhysicalDeviceQueueFamilyProperties");
         auto win32Present = FromInstance<PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR>(
             "vkGetPhysicalDeviceWin32PresentationSupportKHR");
-        auto getFeatures = FromInstance<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2");
-        auto formatProperties = FromInstance<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
-        if (!getProperties || !queueProperties || !win32Present || !getFeatures || !formatProperties)
+        if (!queueProperties || !win32Present)
             return create(physical, info, allocator, output);
 
         for (uint32_t i = 0; i < info->enabledExtensionCount; ++i)
@@ -453,23 +503,12 @@ namespace
             }
         }
 
-        VkPhysicalDeviceProperties adapter{};
-        getProperties(physical, &adapter);
-        if (adapter.apiVersion < VK_API_VERSION_1_2)
-            return create(physical, info, allocator, output);
-
-        VkFormatProperties format{};
-        formatProperties(physical, VK_FORMAT_R16G16B16A16_UNORM, &format);
-        VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
-        VkPhysicalDeviceFeatures2 available{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline };
-        getFeatures(physical, &available);
-        if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) || !timeline.timelineSemaphore
-            || !available.features.shaderStorageImageExtendedFormats || !available.features.shaderStorageImageReadWithoutFormat
-            || !available.features.shaderStorageImageWriteWithoutFormat)
+        if (!SupportsFrameGeneration(physical))
         {
-            Log("[FrameGeneration] Vulkan device lacks timeline semaphores or storage image features", true);
+            Log("[FrameGeneration] Vulkan device lacks Vulkan 1.2, timeline semaphores or storage image features", true);
             return create(physical, info, allocator, output);
         }
+        VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
 
         availability = Availability::QueuesUnavailable;
         uint32_t familyCount = 0;
@@ -549,9 +588,12 @@ namespace
         return create(physical, info, allocator, output);
     }
 
+    // AMD's presenter threads submit to Unity's graphics queue through SubmitFidelityFx. Vulkan requires every call
+    // that uses a queue to be externally synchronized, so Unity's own calls on that queue take the same lock. The
+    // loader's trampolines from vkGetInstanceProcAddr work for any device, so the hot paths look them up once.
     VKAPI_ATTR VkResult VKAPI_CALL Submit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos, VkFence fence)
     {
-        auto submit = FromInstance<PFN_vkQueueSubmit>("vkQueueSubmit");
+        static const auto submit = FromInstance<PFN_vkQueueSubmit>("vkQueueSubmit");
         if (queue != gameQueue)
             return submit(queue, count, infos, fence);
 
@@ -567,15 +609,48 @@ namespace
     template <bool khr>
     VKAPI_ATTR VkResult VKAPI_CALL Submit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* infos, VkFence fence)
     {
-        constexpr const char* name = khr ? "vkQueueSubmit2KHR" : "vkQueueSubmit2";
-        auto submit = FromInstance<PFN_vkQueueSubmit2>(name);
-        if (!submit && fgDevice)
-            submit = FromDevice<PFN_vkQueueSubmit2>(fgDevice, name);
+        static const auto submit = []
+        {
+            const char* name = khr ? "vkQueueSubmit2KHR" : "vkQueueSubmit2";
+            const auto fromInstance = FromInstance<PFN_vkQueueSubmit2>(name);
+            return fromInstance || !fgDevice ? fromInstance : FromDevice<PFN_vkQueueSubmit2>(fgDevice, name);
+        }();
         if (queue != gameQueue)
             return submit(queue, count, infos, fence);
 
         std::lock_guard lock(gameQueueLock);
         return submit(queue, count, infos, fence);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL QueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo* infos, VkFence fence)
+    {
+        static const auto bind = FromInstance<PFN_vkQueueBindSparse>("vkQueueBindSparse");
+        if (queue != gameQueue)
+            return bind(queue, count, infos, fence);
+
+        std::lock_guard lock(gameQueueLock);
+        return bind(queue, count, infos, fence);
+    }
+
+    // Waiting on the queue while holding the lock could block an AMD submission that the queued work waits for.
+    // Submit a fence behind the queued work instead, and wait for it outside the lock.
+    VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue)
+    {
+        static const auto wait = FromInstance<PFN_vkQueueWaitIdle>("vkQueueWaitIdle");
+        const VkDevice device = fgDevice;
+        if (queue != gameQueue || !device)
+            return wait(queue);
+
+        const VkFenceCreateInfo info{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        VkFence fence{};
+        VkResult result = FromDevice<PFN_vkCreateFence>(device, "vkCreateFence")(device, &info, nullptr, &fence);
+        if (result != VK_SUCCESS)
+            return result;
+        result = Submit(queue, 0, nullptr, fence);
+        if (result == VK_SUCCESS)
+            result = FromDevice<PFN_vkWaitForFences>(device, "vkWaitForFences")(device, 1, &fence, VK_TRUE, UINT64_MAX);
+        FromDevice<PFN_vkDestroyFence>(device, "vkDestroyFence")(device, fence, nullptr);
+        return result;
     }
 
     // The game encodes its 3D image for the display before it hands it over, so the image has the backbuffer's
@@ -599,7 +674,8 @@ namespace
         switch (colorSpace)
         {
             case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR:
-                return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM;
+                return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM
+                    || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
             case VK_COLOR_SPACE_HDR10_ST2084_EXT:
                 return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
             case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT:
@@ -790,10 +866,12 @@ namespace
             || !proxy.functions.pOutDestroySwapchainFFXAPI || !proxy.functions.pOutGetSwapchainImagesKHR
             || !proxy.functions.pOutAcquireNextImageKHR || !proxy.functions.pOutQueuePresentKHR)
         {
-            // After a successful create only AMD can dispose its proxy handle.
-            if (proxy.functions.pOutDestroySwapchainFFXAPI)
-                proxy.functions.pOutDestroySwapchainFFXAPI(device, proxy.handle, nullptr, proxy.handle);
+            // After a successful create only AMD can dispose its proxy handle. AMD's shutdown order destroys the
+            // swapchain context first and the swapchain after it.
+            const auto destroySwapchain = proxy.functions.pOutDestroySwapchainFFXAPI;
             api.destroy(&proxy.context, nullptr);
+            if (destroySwapchain)
+                destroySwapchain(device, proxy.handle, nullptr, proxy.handle);
             proxy = {};
             return {};
         }
@@ -1392,8 +1470,15 @@ namespace
         }
         if (!hasProxy)
         {
-            auto present = FromInstance<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
-            const auto result = present(queue, info);
+            static const auto present = FromInstance<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
+            VkResult result;
+            if (queue == gameQueue)
+            {
+                std::lock_guard queueLock(gameQueueLock);
+                result = present(queue, info);
+            }
+            else
+                result = present(queue, info);
             if (hasPrimary)
                 Trace("present_real", primary, 0, ++realPresentSequence, result);
             return result;
@@ -1561,6 +1646,26 @@ namespace
             FromDevice<PFN_vkSetLocalDimmingAMD>(device, "vkSetLocalDimmingAMD")(device, handle, enable);
     }
 
+    // vkDeviceWaitIdle uses every queue, including the ones AMD's presenter threads own. Let AMD finish its queued
+    // presents first, then hold the game queue's lock so AMD can't submit while the device waits.
+    VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device)
+    {
+        static const auto wait = FromInstance<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+        if (device != fgDevice)
+            return wait(device);
+
+        std::lock_guard state(stateLock);
+        if (proxy.context)
+        {
+            const ffxDispatchDescFrameGenerationSwapChainWaitForPresentsVK presents{
+                { FFX_API_DISPATCH_DESC_TYPE_FGSWAPCHAIN_WAIT_FOR_PRESENTS_VK }
+            };
+            api.dispatch(&proxy.context, &presents.header);
+        }
+        std::lock_guard queue(gameQueueLock);
+        return wait(device);
+    }
+
     VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator)
     {
         std::lock_guard lock(stateLock);
@@ -1619,6 +1724,9 @@ namespace
             RETOOLED_HOOK(vkQueueSubmit, Submit);
             RETOOLED_HOOK(vkQueueSubmit2, Submit2<false>);
             RETOOLED_HOOK(vkQueueSubmit2KHR, Submit2<true>);
+            RETOOLED_HOOK(vkQueueBindSparse, QueueBindSparse);
+            RETOOLED_HOOK(vkQueueWaitIdle, QueueWaitIdle);
+            RETOOLED_HOOK(vkDeviceWaitIdle, DeviceWaitIdle);
         }
 #undef RETOOLED_HOOK
         return next;

@@ -106,17 +106,21 @@ namespace retooled::fg::d3d12
                 || format == DXGI_FORMAT_R10G10B10A2_UNORM || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
 
-        // The colour space a backbuffer of this format is presented in.
-        DXGI_COLOR_SPACE_TYPE ColorSpaceOf(DXGI_FORMAT format)
+        // Whether a backbuffer of this format can be presented in this colour space: SDR in 8 or 10 bits, HDR10 in
+        // 10 bits, or scRGB in half floats.
+        bool Supports(DXGI_FORMAT format, DXGI_COLOR_SPACE_TYPE colorSpace)
         {
-            switch (format)
+            switch (colorSpace)
             {
-                case DXGI_FORMAT_R10G10B10A2_UNORM:
-                    return DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-                case DXGI_FORMAT_R16G16B16A16_FLOAT:
-                    return DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+                case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+                    return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM
+                        || format == DXGI_FORMAT_R10G10B10A2_UNORM;
+                case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+                    return format == DXGI_FORMAT_R10G10B10A2_UNORM;
+                case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709:
+                    return format == DXGI_FORMAT_R16G16B16A16_FLOAT;
                 default:
-                    return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+                    return false;
             }
         }
 
@@ -196,8 +200,7 @@ namespace retooled::fg::d3d12
                 std::lock_guard lock(mutex);
                 BeforePresent(flags);
                 const HRESULT result = inner->Present(interval, flags);
-                trace("present_proxy", this, presenting.id, 0, result);
-                presenting = {};
+                AfterPresent(result);
                 return result;
             }
 
@@ -210,8 +213,7 @@ namespace retooled::fg::d3d12
                 std::lock_guard lock(mutex);
                 BeforePresent(flags);
                 const HRESULT result = inner->Present1(interval, flags, params);
-                trace("present_proxy", this, presenting.id, 0, result);
-                presenting = {};
+                AfterPresent(result);
                 return result;
             }
 
@@ -409,8 +411,7 @@ namespace retooled::fg::d3d12
                 // Unity resizes the buffers to an HDR format before it sets their colour space, so the effect waits
                 // until both agree.
                 DXGI_SWAP_CHAIN_DESC1 desc{};
-                if (FAILED(inner->GetDesc1(&desc)) || !desc.Width || !desc.Height || !IsPresentable(desc.Format)
-                    || ColorSpaceOf(desc.Format) != colorSpace)
+                if (FAILED(inner->GetDesc1(&desc)) || !desc.Width || !desc.Height || !Supports(desc.Format, colorSpace))
                 {
                     availability = Availability::PresentationUnavailable;
                     return;
@@ -501,6 +502,18 @@ namespace retooled::fg::d3d12
                 pending = {};
                 presenting = {};
                 lastPresented = 0;
+            }
+
+            // A failed present breaks the sequence of frames, so the next prepared frame resets AMD's history.
+            void AfterPresent(HRESULT result)
+            {
+                trace("present_proxy", this, presenting.id, 0, result);
+                if (FAILED(result))
+                {
+                    Disable();
+                    lastPresented = 0;
+                }
+                presenting = {};
             }
 
             static ffxReturnCode_t Generate(ffxDispatchDescFrameGeneration* desc, void* user)
@@ -738,6 +751,7 @@ namespace retooled::fg::d3d12
         using CreateFactory = HRESULT (WINAPI*)(REFIID, void**);
         using CreateFactory2 = HRESULT (WINAPI*)(UINT, REFIID, void**);
         CreateFactory originalFactory;
+        CreateFactory originalFactory1;
         CreateFactory2 originalFactory2;
 
         HRESULT WrapFactory(HRESULT result, REFIID iid, void** object)
@@ -764,6 +778,11 @@ namespace retooled::fg::d3d12
             return WrapFactory(originalFactory(iid, object), iid, object);
         }
 
+        HRESULT WINAPI HookCreateFactory1(REFIID iid, void** object)
+        {
+            return WrapFactory(originalFactory1(iid, object), iid, object);
+        }
+
         HRESULT WINAPI HookCreateFactory2(UINT flags, REFIID iid, void** object)
         {
             return WrapFactory(originalFactory2(flags, iid, object), iid, object);
@@ -776,7 +795,7 @@ namespace retooled::fg::d3d12
             void* replacement{};
         };
 
-        std::array<ImportHook, 2> hooks;
+        std::array<ImportHook, 3> hooks;
 
         bool ExchangeImport(void** slot, void* expected, void* replacement)
         {
@@ -827,10 +846,15 @@ namespace retooled::fg::d3d12
                         originalFactory = reinterpret_cast<CreateFactory>(GetProcAddress(dxgi, name));
                         hooks[0] = { slots, reinterpret_cast<void*>(originalFactory), reinterpret_cast<void*>(&HookCreateFactory) };
                     }
+                    else if (std::strcmp(name, "CreateDXGIFactory1") == 0)
+                    {
+                        originalFactory1 = reinterpret_cast<CreateFactory>(GetProcAddress(dxgi, name));
+                        hooks[1] = { slots, reinterpret_cast<void*>(originalFactory1), reinterpret_cast<void*>(&HookCreateFactory1) };
+                    }
                     else if (std::strcmp(name, "CreateDXGIFactory2") == 0)
                     {
                         originalFactory2 = reinterpret_cast<CreateFactory2>(GetProcAddress(dxgi, name));
-                        hooks[1] = { slots, reinterpret_cast<void*>(originalFactory2), reinterpret_cast<void*>(&HookCreateFactory2) };
+                        hooks[2] = { slots, reinterpret_cast<void*>(originalFactory2), reinterpret_cast<void*>(&HookCreateFactory2) };
                     }
                 }
                 break;

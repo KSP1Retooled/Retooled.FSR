@@ -98,11 +98,16 @@ the SDK's `signedbin` folder like the other AMD DLLs.
 
 - The swapchain has to be replaced as Unity creates it, so the plugin loads at startup and reads its setting before any
   managed code runs: `FRAME_GENERATION_MODE = 1` at the top level of `settings.cfg` next to the player executable.
-  `-retooled-fg=on`, `-retooled-fg=proxy` (AMD's swapchain without interpolation) or `-retooled-fg=off` on the command
-  line overrides the file. A changed setting takes effect at the next start.
+  `-retooled-fg=on` or `-retooled-fg=off` on the command line overrides the file. Off leaves Unity's presentation
+  alone, as if the setting were unset. On Vulkan, `-retooled-fg=proxy` presents through AMD's swapchain without
+  interpolation. A changed setting takes effect at the next start.
+- With frame generation on, a Vulkan device that can host AMD's swapchain doesn't offer Unity the present ID, present
+  wait or present timing extensions, because AMD's swapchain can't pass them on.
+- The plugin asks AMD's loader for frame generation 3.1.6 and the swapchain 3.1.7 by name. With AMD DLLs from an SDK
+  that doesn't provide those versions, the game presents conventionally and logs which provider is missing.
 - The editor doesn't load the plugin.
 - The game calls the plugin's C exports (`FgGetAbiVersion`, `FgGetStartupSelection`, `FgGetAvailability`,
-  `FgCanCapture`, `FgQueueFrame`, `FgGetPrepareCallback`) and passes each frame's color, depth, motion vectors and
+  `FgCanCapture`, `FgQueueFrame`, `FgGetPrepareCallback`, `FgTrackRealFrame`) and passes each frame's color, depth, motion vectors and
   camera in `Native~/src/FrameData.h`. `FgGetAbiVersion` changes whenever that layout does.
 - `-retooled-fg-trace=<path>` writes a CSV of presented and interpolated frames.
 
