@@ -361,8 +361,6 @@ namespace
         return result;
     }
 
-    // Whether the GPU has what AMD's frame generation needs: Vulkan 1.2, timeline semaphores and storage images
-    // without a declared format.
     bool SupportsFrameGeneration(VkPhysicalDevice physical)
     {
         if (instanceVersion < VK_API_VERSION_1_2)
@@ -389,7 +387,6 @@ namespace
             && available.features.shaderStorageImageWriteWithoutFormat;
     }
 
-    // Whether a presentable graphics queue family has two queues left for AMD's swapchain after Unity takes one.
     bool HasSpareGraphicsQueues(VkPhysicalDevice physical)
     {
         auto queueProperties = FromInstance<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
@@ -406,6 +403,7 @@ namespace
         constexpr auto graphicsCompute = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
         for (uint32_t family = 0; family < familyCount; ++family)
         {
+            // Unity's queue request isn't known yet, so assume it takes one queue and AMD needs two more.
             if ((families[family].queueFlags & graphicsCompute) == graphicsCompute && families[family].queueCount >= 3
                 && win32Present(physical, family))
                 return true;
@@ -589,11 +587,11 @@ namespace
         return create(physical, info, allocator, output);
     }
 
-    // AMD's presenter threads submit to Unity's graphics queue through SubmitFidelityFx. Vulkan requires every call
-    // that uses a queue to be externally synchronized, so Unity's own calls on that queue take the same lock. The
-    // loader's trampolines from vkGetInstanceProcAddr work for any device, so the hot paths look them up once.
     VKAPI_ATTR VkResult VKAPI_CALL Submit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos, VkFence fence)
     {
+        // AMD's presenter threads submit to Unity's graphics queue through SubmitFidelityFx. Vulkan requires every
+        // call that uses a queue to be externally synchronized, so Unity's calls on that queue here and in the hooks
+        // below take the same lock. The loader's trampolines work for any device, so each hook looks its one up once.
         static const auto submit = FromInstance<PFN_vkQueueSubmit>("vkQueueSubmit");
         if (queue != gameQueue)
             return submit(queue, count, infos, fence);
@@ -633,10 +631,10 @@ namespace
         return bind(queue, count, infos, fence);
     }
 
-    // Waiting on the queue while holding the lock could block an AMD submission that the queued work waits for.
-    // Submit a fence behind the queued work instead, and wait for it outside the lock.
     VKAPI_ATTR VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue)
     {
+        // Waiting on the queue while holding the lock could block an AMD submission that the queued work waits for.
+        // Submit a fence behind the queued work instead, and wait for it outside the lock.
         static const auto wait = FromInstance<PFN_vkQueueWaitIdle>("vkQueueWaitIdle");
         const VkDevice device = fgDevice;
         if (queue != gameQueue || !device)
@@ -1647,13 +1645,14 @@ namespace
             FromDevice<PFN_vkSetLocalDimmingAMD>(device, "vkSetLocalDimmingAMD")(device, handle, enable);
     }
 
-    // vkDeviceWaitIdle uses every queue, including the ones AMD's presenter threads own. Let AMD finish its queued
-    // presents first, then hold the game queue's lock so AMD can't submit while the device waits.
     VKAPI_ATTR VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device)
     {
         static const auto wait = FromInstance<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
         if (device != fgDevice)
             return wait(device);
+
+        // vkDeviceWaitIdle uses every queue, including the ones AMD's presenter threads own. Let AMD finish its
+        // queued presents first, then hold the game queue's lock so AMD can't submit while the device waits.
 
         std::lock_guard state(stateLock);
         if (proxy.context)

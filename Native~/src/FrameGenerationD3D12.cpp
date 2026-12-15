@@ -106,8 +106,6 @@ namespace retooled::fg::d3d12
                 || format == DXGI_FORMAT_R10G10B10A2_UNORM || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
 
-        // Whether a backbuffer of this format can be presented in this colour space: SDR in 8 or 10 bits, HDR10 in
-        // 10 bits, or scRGB in half floats.
         bool Supports(DXGI_FORMAT format, DXGI_COLOR_SPACE_TYPE colorSpace)
         {
             switch (colorSpace)
@@ -504,12 +502,12 @@ namespace retooled::fg::d3d12
                 lastPresented = 0;
             }
 
-            // A failed present breaks the sequence of frames, so the next prepared frame resets AMD's history.
             void AfterPresent(HRESULT result)
             {
                 trace("present_proxy", this, presenting.id, 0, result);
                 if (FAILED(result))
                 {
+                    // A failed present breaks the sequence of frames, so the next prepared frame resets AMD's history.
                     Disable();
                     lastPresented = 0;
                 }
