@@ -1,6 +1,7 @@
 name: Native plug-in
 
-# Whenever the native plug-in's source changes, build Retooled.FSR.Native.dll and commit it to the branch that changed.
+# Whenever the native plug-ins' source changes, build Retooled.FSR.Native.dll and Retooled.FrameGeneration.Native.dll and
+# commit them to the branch that changed.
 
 on:
   push:
@@ -53,7 +54,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: native
-          path: Plugins/x86_64/Retooled.FSR.Native.dll
+          path: |
+            Plugins/x86_64/Retooled.FSR.Native.dll
+            Plugins/x86_64/Retooled.FrameGeneration.Native.dll
           retention-days: 7
 
   commit:

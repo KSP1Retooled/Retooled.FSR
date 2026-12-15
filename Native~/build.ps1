@@ -1,10 +1,11 @@
-# Builds Retooled.FSR.Native.dll and the test harness. Needs CMake, Ninja, LLVM's clang-cl, the Windows SDK and the
-# Vulkan headers, from the Vulkan SDK or from a Vulkan-Headers checkout passed as -VulkanInclude.
+# Builds Retooled.FSR.Native.dll, Retooled.FrameGeneration.Native.dll and the test harness. Needs CMake, Ninja, LLVM's
+# clang-cl, the Windows SDK and the Vulkan headers, from the Vulkan SDK or from a Vulkan-Headers checkout passed as
+# -VulkanInclude.
 #
-#   build.ps1            builds the plugin and copies it into Plugins/x86_64
+#   build.ps1            builds the plugins and copies them into Plugins/x86_64
 #   build.ps1 -Test      also runs the harness on Direct3D 12 and on Direct3D 11, which needs a GPU with Direct3D 12
 #
-# A Unity editor that has loaded the plugin keeps the DLL open, so close it before building.
+# A Unity editor that has loaded a plugin keeps its DLL open, so close it before building.
 param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
@@ -55,5 +56,7 @@ if ($Test) {
     }
 }
 
-Copy-Item (Join-Path $build 'Retooled.FSR.Native.dll') $plugins -Force
-Write-Host "Copied Retooled.FSR.Native.dll to $(Resolve-Path $plugins)"
+foreach ($name in 'Retooled.FSR.Native.dll', 'Retooled.FrameGeneration.Native.dll') {
+    Copy-Item (Join-Path $build $name) $plugins -Force
+    Write-Host "Copied $name to $(Resolve-Path $plugins)"
+}
