@@ -211,6 +211,21 @@ namespace
         vulkan->ConfigureEvent(EvaluateEvent, &config);
     }
 
+    void SetUpD3D12()
+    {
+        // Version 8 is the first that lets a plugin ask Unity for a resource state.
+        d3d12 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D12v8);
+        if (d3d12 == nullptr)
+            return;
+
+        // FSR binds its own descriptor heaps and pipeline, so Unity has to restore its own state afterwards.
+        UnityD3D12PluginEventConfig config{};
+        config.graphicsQueueAccess = kUnityD3D12GraphicsQueueAccess_DontCare;
+        config.flags = kUnityD3D12EventConfigFlag_ModifiesCommandBuffersState;
+        config.ensureActiveRenderTextureIsBound = false;
+        d3d12->ConfigureEvent(EvaluateEvent, &config);
+    }
+
     void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType type)
     {
         if (type == kUnityGfxDeviceEventInitialize)
@@ -219,10 +234,9 @@ namespace
             d3d12 = nullptr;
             d3d11 = nullptr;
             vulkan = nullptr;
-            // Version 8 is the first that lets a plugin ask Unity for a resource state.
             // UNITY_GET_INTERFACE ends in a semicolon, so an else can't follow it.
             if (renderer == kUnityGfxRendererD3D12)
-                d3d12 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D12v8);
+                SetUpD3D12();
             if (renderer == kUnityGfxRendererD3D11)
                 d3d11 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D11);
             if (renderer == kUnityGfxRendererVulkan)
