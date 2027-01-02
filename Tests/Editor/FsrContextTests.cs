@@ -18,7 +18,9 @@ public class FsrContextTests
     static readonly Vector2Int Size = new(640, 360);
 
     static bool ExpectFsr =>
-        SystemInfo.graphicsDeviceType is GraphicsDeviceType.Direct3D12 or GraphicsDeviceType.Direct3D11;
+        SystemInfo.graphicsDeviceType is GraphicsDeviceType.Direct3D12
+            or GraphicsDeviceType.Direct3D11
+            or GraphicsDeviceType.Vulkan;
 
     [Test]
     public void StructsMatchTheNativeLayout()
@@ -66,7 +68,7 @@ public class FsrContextTests
     {
         RequirePlugin();
         if (!ExpectFsr)
-            Assert.Ignore("FSR needs Direct3D 12 or 11");
+            Assert.Ignore("FSR needs Direct3D 12, Direct3D 11 or Vulkan");
 
         FsrContext.QueryVersions();
         yield return WaitWhile(() => FsrContext.OfferedVersions == null);
@@ -87,7 +89,7 @@ public class FsrContextTests
     {
         RequirePlugin();
         if (!ExpectFsr)
-            Assert.Ignore("FSR needs Direct3D 12 or 11");
+            Assert.Ignore("FSR needs Direct3D 12, Direct3D 11 or Vulkan");
 
         const int frames = 8;
         var input = new Color(0.25f, 0.5f, 0.75f, 1f);
@@ -149,18 +151,18 @@ public class FsrContextTests
         }
     }
 
-    // The plugin is only built for Windows.
+    // The plugin is built for Windows and Linux x86_64.
     static void RequirePlugin()
     {
-        if (Application.platform != RuntimePlatform.WindowsEditor)
-            Assert.Ignore("FSR only runs on Windows");
+        if (Application.platform is not (RuntimePlatform.WindowsEditor or RuntimePlatform.LinuxEditor))
+            Assert.Ignore("FSR only runs on Windows and Linux");
     }
 
-    // A checkout of this package may not include AMD's DLLs.
+    // A checkout of this package may not include the FSR runtime binaries.
     static void RequireRuntime(FsrStatus status)
     {
         if (status.CreateResult == FsrResult.ErrorLibraryMissing)
-            Assert.Ignore("amd_fidelityfx_loader_dx12.dll isn't in Plugins/x86_64");
+            Assert.Ignore("FSR runtime library isn't in Plugins/x86_64");
     }
 
     static IEnumerator WaitWhile(System.Func<bool> waiting)

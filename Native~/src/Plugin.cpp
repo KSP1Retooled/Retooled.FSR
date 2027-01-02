@@ -6,20 +6,26 @@
 #include <vector>
 
 // Unity's graphics headers expect the Direct3D, DXGI and Vulkan types to be declared already.
+#if defined(_WIN32)
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi.h>
+#endif
 #include <vulkan/vulkan.h>
 
 #include "Fsr.h"
 #include "IUnityGraphics.h"
+#if defined(_WIN32)
 #include "IUnityGraphicsD3D11.h"
 #include "IUnityGraphicsD3D12.h"
+#endif
 #include "IUnityGraphicsVulkan.h"
 #include "IUnityInterface.h"
 #include "IUnityLog.h"
+#if defined(_WIN32)
 #include "Sidecar.h"
+#endif
 #include "VulkanSetup.h"
 
 namespace
@@ -96,8 +102,10 @@ namespace
     IUnityInterfaces* interfaces;
     IUnityGraphics* graphics;
     IUnityLog* unityLog;
+#if defined(_WIN32)
     IUnityGraphicsD3D12v8* d3d12;
     IUnityGraphicsD3D11* d3d11;
+#endif
     IUnityGraphicsVulkanV2* vulkan;
     fsr::VulkanDevice vulkanDevice;
     UnityGfxRenderer renderer = kUnityGfxRendererNull;
@@ -106,11 +114,13 @@ namespace
     // Used on the render thread only.
     std::vector<Retired> retired;
 
+#if defined(_WIN32)
     // On Direct3D 11, FSR runs on a separate Direct3D 12 device. It is set up
     // with the first context, so that a game that never uses FSR never creates
     // the device. Used on the render thread only.
     std::unique_ptr<fsr::Sidecar> sidecar;
     bool sidecarTried;
+#endif
 
     // The FSR versions that the API offers for Unity's device. The query that
     // finds them doesn't create an upscaler. Only the render thread writes
@@ -148,10 +158,12 @@ namespace
 
     uint64_t CompletedFence()
     {
+#if defined(_WIN32)
         if (d3d12 != nullptr)
             return d3d12->GetFrameFence()->GetCompletedValue();
         if (sidecar != nullptr)
             return sidecar->Completed();
+#endif
 
         uint64_t current = 0;
         uint64_t safe = 0;
@@ -174,8 +186,10 @@ namespace
         if (retired.empty())
             return;
 
+#if defined(_WIN32)
         if (all && sidecar != nullptr)
             sidecar->WaitForIdle();
+#endif
         if (all && vulkan != nullptr)
             WaitForVulkanIdle();
         uint64_t completed = CompletedFence();
@@ -211,6 +225,7 @@ namespace
         vulkan->ConfigureEvent(EvaluateEvent, &config);
     }
 
+#if defined(_WIN32)
     void SetUpD3D12()
     {
         // Version 8 is the first that lets a plugin ask Unity for a resource state.
@@ -225,20 +240,25 @@ namespace
         config.ensureActiveRenderTextureIsBound = false;
         d3d12->ConfigureEvent(EvaluateEvent, &config);
     }
+#endif
 
     void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType type)
     {
         if (type == kUnityGfxDeviceEventInitialize)
         {
             renderer = graphics->GetRenderer();
+#if defined(_WIN32)
             d3d12 = nullptr;
             d3d11 = nullptr;
+#endif
             vulkan = nullptr;
             // UNITY_GET_INTERFACE ends in a semicolon, so an else can't follow it.
+#if defined(_WIN32)
             if (renderer == kUnityGfxRendererD3D12)
                 SetUpD3D12();
             if (renderer == kUnityGfxRendererD3D11)
                 d3d11 = UNITY_GET_INTERFACE(interfaces, IUnityGraphicsD3D11);
+#endif
             if (renderer == kUnityGfxRendererVulkan)
                 SetUpVulkan();
         }
@@ -247,11 +267,13 @@ namespace
             // The upscalers hold textures of the device, so they go before it does. The sidecar's shared textures
             // belong to Unity's Direct3D 11 device too.
             Collect(true);
+#if defined(_WIN32)
             sidecar.reset();
             sidecarTried = false;
-            renderer = kUnityGfxRendererNull;
             d3d12 = nullptr;
             d3d11 = nullptr;
+#endif
+            renderer = kUnityGfxRendererNull;
             vulkan = nullptr;
         }
     }
@@ -260,8 +282,10 @@ namespace
     void* UpscalerDevice(int32_t& result, fsr::GraphicsApi& api)
     {
         api = fsr::GraphicsApi::Direct3D12;
+#if defined(_WIN32)
         if (d3d12 != nullptr)
             return d3d12->GetDevice();
+#endif
 
         if (vulkan != nullptr)
         {
@@ -269,6 +293,7 @@ namespace
             return &vulkanDevice;
         }
 
+#if defined(_WIN32)
         if (d3d11 == nullptr)
         {
             result = fsr::ErrorUnsupportedGraphicsApi;
@@ -284,6 +309,10 @@ namespace
         }
         result = fsr::ErrorSidecarFailed;
         return sidecar != nullptr ? sidecar->Device() : nullptr;
+#else
+        result = fsr::ErrorUnsupportedGraphicsApi;
+        return nullptr;
+#endif
     }
 
     void Create(Context& context)
@@ -361,6 +390,7 @@ namespace
         }
 
         int32_t result;
+#if defined(_WIN32)
         if (sidecar != nullptr)
         {
             result = sidecar->Evaluate(context.upscaler, frame);
@@ -385,6 +415,11 @@ namespace
                 static_cast<ID3D12Resource*>(frame.output), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             result = fsr::Evaluate(context.upscaler, frame, recording.commandList);
         }
+#else
+        if (vulkan == nullptr)
+            return;
+        result = EvaluateVulkan(context.upscaler, frame);
+#endif
 
         std::lock_guard lock(context.mutex);
         context.status.evaluateResult = result;
@@ -402,11 +437,14 @@ namespace
     {
         uint64_t current = 0;
         uint64_t safe = 0;
+#if defined(_WIN32)
         if (context->upscaler != nullptr && d3d12 != nullptr)
             retired.push_back({context->upscaler, d3d12->GetNextFrameFenceValue()});
         else if (context->upscaler != nullptr && sidecar != nullptr)
             retired.push_back({context->upscaler, sidecar->Submitted()});
-        else if (context->upscaler != nullptr && vulkan != nullptr && VulkanFrames(current, safe))
+        else
+#endif
+        if (context->upscaler != nullptr && vulkan != nullptr && VulkanFrames(current, safe))
             retired.push_back({context->upscaler, current});
         delete context;
     }
@@ -416,10 +454,13 @@ namespace
     // device when the query is done.
     std::vector<std::string> ListDeviceVersions()
     {
+#if defined(_WIN32)
         if (d3d12 != nullptr)
             return fsr::ListVersions(d3d12->GetDevice(), fsr::GraphicsApi::Direct3D12);
+#endif
         if (vulkan != nullptr)
             return fsr::ListVersions(&vulkanDevice, fsr::GraphicsApi::Vulkan);
+#if defined(_WIN32)
         if (d3d11 == nullptr)
             return {};
 
@@ -429,6 +470,9 @@ namespace
         std::vector<std::string> versions = fsr::ListVersions(device, fsr::GraphicsApi::Direct3D12);
         device->Release();
         return versions;
+#else
+        return {};
+#endif
     }
 
     void QueryVersions()

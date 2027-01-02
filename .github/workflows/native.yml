@@ -1,6 +1,6 @@
 name: Native plug-in
 
-# Whenever the native plug-ins' source changes, build Retooled.FSR.Native.dll and Retooled.FrameGeneration.Native.dll and
+# Whenever the native plug-ins' source changes, build the Windows DLLs and Linux .so binaries and
 # commit them to the branch that changed.
 
 on:
@@ -9,9 +9,11 @@ on:
     paths:
       - 'Native~/CMakeLists.txt'
       - 'Native~/src/**'
+      - 'Native~/linux/**'
       - 'Native~/unity/**'
       - 'Native~/fidelityfx/**'
       - 'Native~/build.ps1'
+      - 'Native~/build.sh'
       - '.github/workflows/native.yml'
   workflow_dispatch:
 
@@ -28,8 +30,8 @@ env:
   VULKAN_HEADERS: v1.4.363
 
 jobs:
-  build:
-    name: Build
+  build-windows:
+    name: Build (Windows)
     runs-on: windows-2022
     defaults:
       run:
@@ -53,18 +55,50 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: native
+          name: native-windows
           path: |
             Plugins/x86_64/Retooled.FSR.Native.dll
             Plugins/x86_64/Retooled.FrameGeneration.Native.dll
           retention-days: 7
 
+  build-linux:
+    name: Build (Linux)
+    # Unity's Linux player targets glibc 2.34; Ubuntu 22.04 keeps the link baseline compatible.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang mesa-vulkan-drivers spirv-tools
+
+      - name: Cache FidelityFX SDK and Linux DXC
+        uses: actions/cache@v4
+        with:
+          path: Native~/build/deps
+          key: linux-fsr-deps-ffx-v2.4.0-dxc-v1.8.2505.1
+
+      - name: Get the Vulkan headers
+        run: git clone --quiet --depth 1 --branch "$VULKAN_HEADERS" https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
+
+      # Build Retooled.FSR.Native.so + MIT FSR 3.1.6 amd_fidelityfx_upscaler_vk.so and run the headless
+      # Vulkan harness on Mesa Lavapipe to verify end-to-end upscaling and missing-library handling.
+      - name: Build and test
+        run: Native~/build.sh --test --vulkan-include "$RUNNER_TEMP/vulkan-headers/include"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-linux
+          path: |
+            Plugins/x86_64/Retooled.FSR.Native.so
+            Plugins/x86_64/amd_fidelityfx_upscaler_vk.so
+          retention-days: 7
+
   commit:
-    needs: build
+    needs: [build-windows, build-linux]
     if: github.ref_type == 'branch'
     permissions:
       contents: write
     uses: KSP1Retooled/upm/.github/workflows/commit-binaries.yml@main
     with:
-      artifacts: native
+      artifacts: native-*
       path: Plugins/x86_64

@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 
 namespace Retooled.FSR;
 
-/// <summary>Declarations for Retooled.FSR.Native.dll, the native plugin in <c>Native~</c>.</summary>
+/// <summary>Declarations for the native plugin in <c>Native~</c> (<c>Retooled.FSR.Native.dll</c> on Windows,
+/// <c>Retooled.FSR.Native.so</c> on Linux).</summary>
 internal static class FsrNative
 {
     const string Plugin = "Retooled.FSR.Native";

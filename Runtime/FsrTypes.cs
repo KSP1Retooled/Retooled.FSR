@@ -18,9 +18,10 @@ public enum FsrResult
     ProviderNoSupportNewDescType = 7,
 
     /// <summary>
-    /// The plugin couldn't load the FSR DLLs for the graphics API from its folder. They are
+    /// The plugin couldn't load the FSR libraries for the graphics API from its folder. On Windows they are
     /// amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll, or amd_fidelityfx_loader_vk.dll and
-    /// amd_fidelityfx_upscaler_vk.dll.
+    /// amd_fidelityfx_upscaler_vk.dll. On Linux Vulkan it is amd_fidelityfx_upscaler_vk.so (optionally paired with
+    /// amd_fidelityfx_loader_vk.so).
     /// </summary>
     ErrorLibraryMissing = 1000,
 

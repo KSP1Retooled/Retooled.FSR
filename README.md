@@ -1,16 +1,19 @@
 # FSR
 
-AMD FSR upscaling and native anti-aliasing for Unity's built-in render pipeline on Windows x64.
+AMD FSR upscaling and native anti-aliasing for Unity's built-in render pipeline on Windows x64 and Linux x64 (Vulkan).
 
 The package calls FSR through AMD's FSR API, from the FSR SDK 2.4.0. FSR records its work with objects of the graphics
-API, which C# can't reach, so the package includes a small native plugin, `Retooled.FSR.Native.dll`, that Unity calls
-on the render thread. The plugin loads AMD's `amd_fidelityfx_loader_dx12.dll`, or `amd_fidelityfx_loader_vk.dll` on
-Vulkan, from the plugin's folder and makes every SDK call there. `FsrContext` is the C# side.
+API, which C# can't reach, so the package includes a small native plugin (`Retooled.FSR.Native.dll` on Windows,
+`Retooled.FSR.Native.so` on Linux) that Unity calls on the render thread. On Windows the plugin loads AMD's
+`amd_fidelityfx_loader_dx12.dll`, or `amd_fidelityfx_loader_vk.dll` on Vulkan, from the plugin's folder and makes every
+SDK call there. On Linux Vulkan the plugin loads `amd_fidelityfx_upscaler_vk.so` (or `amd_fidelityfx_loader_vk.so` when
+present) from the plugin's folder. `FsrContext` is the C# side.
 
-The FSR API picks the FSR version for the GPU. Recent AMD GPUs get FSR 4, which uses machine learning. Every other
-GPU gets FSR 3.1. `context.Status.Version` says which one is running, and `context.Versions` lists every
-version the API offers for the GPU. A newer AMD graphics driver can also replace the version in this package with a
-version from the driver.
+The FSR API picks the FSR version for the GPU. On Windows, recent AMD GPUs get FSR 4, which uses machine learning, and
+every other GPU gets FSR 3.1. On Linux, the bundled `amd_fidelityfx_upscaler_vk.so` is built from AMD's MIT-licensed
+FidelityFX SDK 2.4.0 source and provides FSR 3.1.6 across AMD (including GCN/Vega), NVIDIA and Intel Vulkan GPUs.
+`context.Status.Version` says which one is running, and `context.Versions` lists every version the API offers for the
+GPU. A newer AMD graphics driver on Windows can also replace the version in this package with a version from the driver.
 
 To show the version before FSR runs, such as in a settings screen, call `FsrContext.QueryVersions()` and
 read `FsrContext.DefaultVersion` once `FsrContext.OfferedVersions` is no longer null. The query creates no context, so
@@ -18,13 +21,18 @@ it allocates none of FSR's resources.
 
 ## Requirements
 
-- Direct3D 12, on a Unity version that has the `IUnityGraphicsD3D12v8` plugin interface. Any GPU vendor works.
-- Direct3D 11 also works on Windows 10 or later, through a Direct3D 12 device next to Unity's. See below.
-- Vulkan works too. FSR 3.1 runs on Unity's Vulkan device as it is. FSR 4 also needs cooperative matrices and 8-bit
-  floats, and the plugin turns them on when Unity creates its Vulkan device. So the plugin has to load before the
-  device exists. Its import settings mark it to load on startup, and players load such plugins before they create
-  the device. Leave that setting on.
-- FSR doesn't run on OpenGL, Linux or macOS.
+- Direct3D 12 (Windows x64), on a Unity version that has the `IUnityGraphicsD3D12v8` plugin interface. Any GPU vendor works.
+- Direct3D 11 (Windows x64) also works on Windows 10 or later, through a Direct3D 12 device next to Unity's. See below.
+- Vulkan (Windows x64 and Linux x64). FSR 3.1 runs on Unity's Vulkan device as it is. FSR 4 also needs cooperative
+  matrices and 8-bit floats, and the plugin turns them on when Unity creates its Vulkan device (if the GPU supports
+  them). So the plugin has to load before the device exists. Its import settings mark it to load on startup, and players
+  load such plugins before they create the device. Leave that setting on.
+- Known limits on Linux:
+  - OpenGL and macOS/Metal are not supported.
+  - Bundled Linux builds provide FSR 3.1.6 only (AMD does not ship signed Linux FSR 4 binaries; GCN/Vega GPUs also lack
+    the cooperative-matrix/FP8 features FSR 4 requires). Replacing `amd_fidelityfx_upscaler_vk.so` with a compatible
+    Linux `ffx_api` provider `.so` on a capable GPU uses the same version-query and device-feature hook automatically.
+  - Frame generation (`Retooled.FrameGeneration.Native`) is Windows-only for now.
 
 On anything else a context fails, and `context.Status` says why.
 
@@ -121,6 +129,8 @@ the SDK's `signedbin` folder like the other AMD DLLs.
 
 ## Building the plugin
 
+### Windows
+
 Needs CMake, Ninja, LLVM's `clang-cl`, the Windows SDK and the Vulkan SDK's headers. The plugins need these headers
 from the SDK's `Kits/FidelityFX` folder, at the same paths under `Native~/fidelityfx`:
 
@@ -144,10 +154,31 @@ the Unity editor first if it has loaded the FSR plugin, because it keeps the DLL
 `-Test` also runs `FsrHarness.exe`, which evaluates FSR at native resolution on a separate device, without Unity:
 once on Direct3D 12, and once on Direct3D 11 through the second device.
 
+### Linux
+
+Needs CMake, Ninja, `clang++` (or `g++`), Python 3 and Vulkan headers (`libvulkan-dev` or a `Vulkan-Headers` checkout
+passed via `--vulkan-include`).
+
+```bash
+Native~/build.sh --test
+```
+
+The script downloads the MIT-licensed FSR 3.1.6 sources from AMD FidelityFX SDK `v2.4.0` and Microsoft's Linux `dxc`
+shader compiler into `Native~/build/deps/` (unless `--sdk-dir` / `--dxc` are provided), compiles the FSR 3.1.6 HLSL
+shaders to SPIR-V, builds `Retooled.FSR.Native.so`, `amd_fidelityfx_upscaler_vk.so` and `FsrHarness`, and copies both
+`.so` files into `Plugins/x86_64`. Both shared libraries link `libstdc++` statically with hidden visibility so they add
+no runtime dependencies beyond Unity's Linux player baseline (`libc`, `libm`, `libgcc_s`).
+
+`--test` runs the headless Vulkan `FsrHarness` (`native AA`, `quality upscale (1/1.5x)`, and missing-library error
+handling) on the system's Vulkan device (including Mesa Lavapipe on headless machines).
+
 ## Licenses
 
-- The `amd_fidelityfx_loader`, `amd_fidelityfx_upscaler` and `amd_fidelityfx_framegeneration` DLLs in
-  `Plugins/x86_64`, for Direct3D 12 and Vulkan, are AMD's signed builds from the SDK's `Kits/FidelityFX/signedbin` folder. They and the headers in
-  `Native~/fidelityfx` are under the MIT license in `Native~/fidelityfx/license.md`. AMD requires applications to call the FSR API through its
-  signed DLLs.
+- On Windows, the `amd_fidelityfx_loader`, `amd_fidelityfx_upscaler` and `amd_fidelityfx_framegeneration` DLLs in
+  `Plugins/x86_64`, for Direct3D 12 and Vulkan, are AMD's signed builds from the SDK's `Kits/FidelityFX/signedbin`
+  folder. On Windows, AMD requires applications to call the FSR API through its signed DLLs (including for FSR 4 and
+  driver-provided upgrades).
+- On Linux, AMD does not distribute pre-built `.so` binaries in FidelityFX SDK 2.4.0. `amd_fidelityfx_upscaler_vk.so`
+  is compiled from the MIT-licensed FSR 3.1.6 upscaler, FFX API and Vulkan backend sources in FidelityFX SDK 2.4.0.
+  Those sources and the headers in `Native~/fidelityfx` are under the MIT license in `Native~/fidelityfx/license.md`.
 - The headers in `Native~/unity` are Unity's, under the Unity Companion License in `Native~/unity/LICENSE.md`.
